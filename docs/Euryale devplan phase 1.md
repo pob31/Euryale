@@ -198,14 +198,14 @@ It must answer:
 
 **Gate:** the PRD's. All copies sound the same after a preset change, and nothing reaches the outputs during the copy. If Equator2 fails and Surge XT passes, continue and start the list of tested synths.
 
-**Result, 2026-12-25:** [passed for Surge XT, and so far for Equator2](spikes/1.1-cloning.md). What changes in the plan:
+**Passed, 2026-12-25,** for [Surge XT and Equator2](spikes/1.1-cloning.md). What changes in the plan:
 
 - A copy runs unheard after a state copy: *warming*, in the detach rule.
 - A synth can load its preset in the background, so nothing is copied or saved from a master that has not settled. 1.4 needs a “settled” test: a state that has stopped changing.
 - RPNs, MPE configuration included, go out one message per block. This is the coordinator's work, in 1.3.
 - CPU is no problem: 16 copies of Surge XT with a note each take a fifth of one core on the laptop. Spreading over cores leaves the plan.
 - Memory is one for Equator2: about 765 MB per copy. The interface should show it before 16 are loaded.
-- Open: what the synths report when a preset is loaded in their window. The author tests it by hand. **[ears]**
+- Both synths announce a preset with a “program” notice, and Surge XT reports no parameter change at all. The notice triggers the full copy, once the master has been quiet for a moment: Equator2 sends its changes in two bursts, a second apart.
 
 ### 1.2 Bus spike · S
 
@@ -275,7 +275,7 @@ Euryale makes sound: one synth, 8 copies, in Reaper through the Wide version.
 The copies stay in step with the master, without the player noticing.
 
 - Parameter mirroring as it happens. It skips read-only parameters and changes that come from MIDI, so one note's gesture stays on its slot.
-- Full state copy on preset load, triggered by what 1.1 found, through the detach rule.
+- Full state copy on preset load, triggered by the synth's “program” notice once it has gone quiet, through the detach rule.
 - After a copy, each instance gets the current pedal, bend and controllers again.
 - The hosted latency is reported to the DAW and follows changes.
 - Optional, if 1.2 shows Samplitude or another DAW needs it: receive VST3 note expression and turn it into the same per-note control as MPE. It is a patch to JUCE's VST3 wrapper, kept in the repository as Go.dot keeps its own. It can also come after the release.
