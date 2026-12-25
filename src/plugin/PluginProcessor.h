@@ -31,9 +31,9 @@ namespace euryale
         never how many channels there are, so changing it asks nothing of the host. */
     inline constexpr int outputChannels = 16;
 
-    /*  STAGE 1.0: AN EMPTY PLUGIN. It loads, shows its 16 channels and is silent. The bus
-        arrangement of the Multi-out version is provisional until the bus spike (stage 1.2)
-        has seen what Live, Reaper and Logic make of mono buses. */
+    /*  STAGE 1.0: AN EMPTY PLUGIN. It loads, shows its 16 channels and is silent. Multi-out has
+        16 mono buses because Live and Reaper carry them one by one, each in the centre
+        (docs/spikes/1.2-buses.md). */
     class PluginProcessor final : public juce::AudioProcessor
     {
     public:

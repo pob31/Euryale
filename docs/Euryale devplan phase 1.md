@@ -178,7 +178,6 @@ A repository that builds an empty plugin on three platforms, as VST3 and, on mac
 - The coordinator library starts with the random generator, because its results must match on every platform from the first saved session on.
 - `auval` runs in CI, or from a terminal on the Mac itself. Over ssh it does not see user components.
 - `auval` notes that the Wide version gives its 16 channels no speaker layout. That is intended: they are slots, not speakers. Stage 1.2 shows what Logic, Live and Reaper make of it.
-- The 16 mono buses of Multi-out are provisional until 1.2.
 
 ### 1.1 Cloning spike · M
 
@@ -236,7 +235,7 @@ Go.dot is not in the table: reading its code already answered the question.
 
 **Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Logic. The result settles mono buses or stereo pairs. Without Logic the work goes on, with the AU results from Live and Reaper, and Logic's line stays open. The other DAWs' results are written down either way. **[ears]** for the routing inside each DAW.
 
-**Result so far, 2026-12-25:** [passed in Reaper](spikes/1.2-buses.md), on Windows and macOS, as VST3 and AU, for all three bus layouts, before and after reopening. Live is the author's to test, and will choose between mono and stereo buses.
+**Result so far, 2026-12-25:** [passed in Reaper](spikes/1.2-buses.md), on Windows and macOS, as VST3 and AU, for all three bus layouts, before and after reopening, and in Live on Windows with mono buses. **Multi-out has 16 mono buses.** Logic, and Live on the Mac, stay open.
 
 ### 1.3 Coordinator · M
 
