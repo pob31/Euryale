@@ -128,7 +128,7 @@ spatcore is a submodule, used as Go.dot uses it: we include its headers and neve
 
 Not taken as they are:
 
-- `rt/AudioParallelFor.h`, for spreading copies over cores. It locks and waits on mutexes in the calling thread, which the PRD forbids on the audio thread. If 1.1 shows we need several cores, we write a version without locks, and offer it back to spatcore.
+- `rt/AudioParallelFor.h`, for spreading copies over cores. It locks and waits on mutexes in the calling thread, which the PRD forbids on the audio thread. 1.1 showed we do not need several cores.
 - `rt/RtSnapshot.h`, for a similar reason: its own successor's notes say it can make the audio thread wait.
 
 The coordinator takes nothing from spatcore, because it must build with no JUCE at all. If other apps want the coordinator (Q5), spatcore is its natural home too.
@@ -149,11 +149,11 @@ docs/spikes/       their results
 
 ### The detach rule
 
-The message thread never touches an instance the audio thread may be running. Each slot is in one of four states:
+The message thread never touches an instance the audio thread may be running. Each slot is in one of five states:
 
-`live → fading out → detached → fading in → live`
+`live → fading out → detached → warming → fading in → live`
 
-Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. When the host has stopped calling the plugin there is no one to announce it, so that case needs its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
+Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. A *warming* copy runs on the audio thread with its output thrown away, until it has taken its state and is quiet: some synths take a state only while processing. When the host has stopped calling the plugin there is no one to announce it, so that case needs its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
 
 ### Real-time
 
@@ -198,6 +198,15 @@ It must answer:
 
 **Gate:** the PRD's. All copies sound the same after a preset change, and nothing reaches the outputs during the copy. If Equator2 fails and Surge XT passes, continue and start the list of tested synths.
 
+**Result, 2026-12-25:** [passed for Surge XT, and so far for Equator2](spikes/1.1-cloning.md). What changes in the plan:
+
+- A copy runs unheard after a state copy: *warming*, in the detach rule.
+- A synth can load its preset in the background, so nothing is copied or saved from a master that has not settled. 1.4 needs a “settled” test: a state that has stopped changing.
+- RPNs, MPE configuration included, go out one message per block. This is the coordinator's work, in 1.3.
+- CPU is no problem: 16 copies of Surge XT with a note each take a fifth of one core on the laptop. Spreading over cores leaves the plan.
+- Memory is one for Equator2: about 765 MB per copy. The interface should show it before 16 are loaded.
+- Open: what the synths report when a preset is loaded in their window. The author tests it by hand. **[ears]**
+
 ### 1.2 Bus spike · S
 
 The second unknown: do 16 separate channels really arrive? It can run alongside 1.1.
@@ -226,6 +235,8 @@ The log must show VST3 note expression events too. JUCE drops them silently, so 
 Go.dot is not in the table: reading its code already answered the question.
 
 **Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Logic. The result settles mono buses or stereo pairs. Without Logic the work goes on, with the AU results from Live and Reaper, and Logic's line stays open. The other DAWs' results are written down either way. **[ears]** for the routing inside each DAW.
+
+**Result so far, 2026-12-25:** [passed in Reaper](spikes/1.2-buses.md), on Windows and macOS, as VST3 and AU, for all three bus layouts, before and after reopening. Live is the author's to test, and will choose between mono and stereo buses.
 
 ### 1.3 Coordinator · M
 
@@ -268,7 +279,7 @@ The copies stay in step with the master, without the player noticing.
 - After a copy, each instance gets the current pedal, bend and controllers again.
 - The hosted latency is reported to the DAW and follows changes.
 - Optional, if 1.2 shows Samplitude or another DAW needs it: receive VST3 note expression and turn it into the same per-note control as MPE. It is a patch to JUCE's VST3 wrapper, kept in the repository as Go.dot keeps its own. It can also come after the release.
-- 16 copies. If the CPU is too high, in this order: stay at 8, skip silent copies, then spread over cores, without locks.
+- 16 copies. If the CPU is too high, stay at 8, then skip silent copies.
 
 **Gate:** an automated test where the test synth hides an edit, and “Sync all” brings it to every copy. By hand, turning a knob while holding a chord changes every note, and a preset change does not click. **[ears]**
 

@@ -16,6 +16,9 @@
 
 option(EURYALE_BUILD_TESTS "Build the test suites" ON)
 
+# Off by default: each spike compiles JUCE again, and nothing depends on them.
+option(EURYALE_BUILD_SPIKES "Build the throwaway programs of spikes/, and the test synth" OFF)
+
 # Reaches euryale::warnings only, which is linked to our own targets and never to vendor
 # sources, so a JUCE header warning under a future compiler cannot redden the build.
 option(EURYALE_WARNINGS_AS_ERRORS "Treat warnings in this project's own code as errors" OFF)

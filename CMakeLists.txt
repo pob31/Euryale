@@ -64,3 +64,8 @@ add_subdirectory(src)
 if(EURYALE_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
+
+if(EURYALE_BUILD_SPIKES)
+    add_subdirectory(tests/synth)
+    add_subdirectory(spikes)
+endif()
