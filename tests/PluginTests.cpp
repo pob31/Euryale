@@ -91,7 +91,7 @@ TEST_CASE ("plugin: it clears what the host left in the buffer")
 TEST_CASE ("plugin: the editor opens and closes")
 {
     PluginProcessor processor { Variant::wide };
-    const std::unique_ptr<juce::AudioProcessorEditor> editor { processor.createEditorIfNeeded() };
+    const std::unique_ptr<juce::AudioProcessorEditor> editor { processor.createEditorAndMakeActive() };
 
     REQUIRE (editor != nullptr);
     CHECK (editor->getWidth() > 0);

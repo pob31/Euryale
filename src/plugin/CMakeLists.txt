@@ -34,7 +34,6 @@ set(EURYALE_PLUGIN_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/PluginProcessor.cpp"
     "${CMAKE_SOURCE_DIR}/src/editor/PluginEditor.h"
     "${CMAKE_SOURCE_DIR}/src/editor/PluginEditor.cpp")
-set(EURYALE_PLUGIN_SOURCES ${EURYALE_PLUGIN_SOURCES} PARENT_SCOPE)
 set_property(GLOBAL PROPERTY EURYALE_PLUGIN_SOURCES ${EURYALE_PLUGIN_SOURCES})
 
 # ARGN: formats beyond the common ones.
@@ -73,6 +72,11 @@ function(euryale_add_plugin target code product variant description)
             euryale::juce_config
             euryale::warnings
             juce::juce_recommended_config_flags)
+
+    # The standalone app opens the audio device itself; a plugin has no use for either.
+    if("Standalone" IN_LIST ARGN)
+        target_link_libraries(${target} PRIVATE juce::juce_audio_devices juce::juce_audio_utils)
+    endif()
 
     set_property(GLOBAL APPEND PROPERTY EURYALE_PLUGIN_TARGETS ${target}_All)
 endfunction()

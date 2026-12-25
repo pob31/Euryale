@@ -15,6 +15,8 @@
 #
 # Validates both Audio Units with Apple's auval, which only sees installed components: the
 # two are copied into the user's Components folder for the run and taken out afterwards.
+# Not over ssh: auval then asks another registrar, which does not see user components. Run it
+# from a terminal on the Mac itself, or let CI do it.
 # Refuses to run if a Euryale AU is already installed there, rather than replace it.
 #
 #   Usage: scripts/validate-au.sh <build>/src/plugin <config>
@@ -41,9 +43,19 @@ mkdir -p "$INSTALLED"
 cp -R "$BUILT/euryale_wide_artefacts/$CONFIG/AU/Euryale Wide.component" "$INSTALLED/"
 cp -R "$BUILT/euryale_multiout_artefacts/$CONFIG/AU/Euryale Multi-out.component" "$INSTALLED/"
 
-# The registrar caches the list of components; it restarts by itself.
-killall -9 AudioComponentRegistrar 2>/dev/null || true
-sleep 2
+# A fresh build is signed by the linker alone, which leaves the bundle unsealed; the
+# registrar then ignores it, and remembers.
+for name in "${NAMES[@]}"; do codesign --force --deep --sign - "$INSTALLED/$name.component"; done
+
+# The registrar caches the list of components. On a CI runner it is restarted; on somebody's
+# own Mac it is left alone, and notices the new files by itself within a few seconds.
+if [ -n "${CI:-}" ]; then killall -9 AudioComponentRegistrar 2>/dev/null || true; fi
+
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    found=$(auval -a 2>/dev/null | grep -cE "aumu +(EuWd|EuMo) +PxBl" || true)
+    if [ "$found" -ge 2 ]; then break; fi
+    sleep 2
+done
 
 auval -v aumu EuWd PxBl
 auval -v aumu EuMo PxBl
