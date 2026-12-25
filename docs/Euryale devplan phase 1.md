@@ -1,16 +1,20 @@
 # Euryale: development plan, phase 1
 
-**Draft 0.2**, 2026-12-25, derived from the [PRD](<Euryale per-note spatial synth host PRD.md>) of the same date.
+**Draft 0.3**, 2026-12-25, derived from the [PRD](<Euryale per-note spatial synth host PRD.md>) of the same date.
 
 Phase 1 is the PRD's V1: one hosted VST3 synth, 8 or 16 copies, one mono output per slot. Phase 2 (moving sources) and phase 3 (built-in synth) appear here only as [seams](#what-phase-1-leaves-ready-for-phases-2-and-3): what phase 1 must leave open so they bolt on without a rewrite.
 
 **Decided by the author, 2026-12-25:** the licence is GPL-3. The work goes straight to `main`, with a pull request only when one is useful. WFS-DIY, Go.dot and XOA are the first users.
 
-**Also decided that day (draft 0.2):**
+**Also decided that day:**
 
-- **Ableton Live, Reaper and Logic come first.** They hold the gates: a stage is not finished until it works there.
+- **Ableton Live, Reaper and Logic come first.** They hold the gates: a stage is not finished until it works there. For Logic that depends on finding a way to test it (Q7).
 - Bitwig, FL Studio and Samplitude (which the author uses) are supported if possible. We test them and publish what we find, but a problem there does not hold up a stage. No AAX, so no Pro Tools.
-- Control is over OSC and ADM-OSC, with OSCQuery beside them, since Go.dot and WFS-DIY both speak it. How that divides between the phases is proposed in [Control](#control-osc-adm-osc-and-oscquery).
+- Control is over OSC and ADM-OSC, with OSCQuery beside them, since Go.dot and WFS-DIY both speak it. How that divides between the phases is in [Control](#control-osc-adm-osc-and-oscquery).
+- Two tail modes, *measured* and *fixed time*.
+- Two plugins, “Euryale Wide” (`EuWd`) and “Euryale Multi-out” (`EuMo`), company “Pix et Bel”, manufacturer `PxBl`. Fixed for good once a session has saved them.
+- The PRD is a guide. It is amended when the project needs it, and lists its own amendments.
+- What spatcore already has is reused: see [What comes from spatcore](#what-comes-from-spatcore).
 
 ## How to read this
 
@@ -22,18 +26,16 @@ Phase 1 is the PRD's V1: one hosted VST3 synth, 8 or 16 copies, one mono output 
 
 ## What needs an answer
 
-Work can start without any of these. The last column says which stage each one blocks.
+Work can start without any of these. The last column says which stage each one blocks. Until the author says otherwise, the recommendation is what gets built. Q1 (tail modes) and Q3 (plugin names) are answered above.
 
 | # | Question | Recommendation | Blocks |
 | --- | --- | --- | --- |
-| Q1 | The PRD promises identical replay, but the tail detector listens to the synth. Which one gives way? ([details](#identical-replay-against-measured-tails)) | A “tail” setting: *measured* (default) or *fixed time*. Identical replay is promised for the layout's choices always, and for the final slots with fixed time | 1.3 |
 | Q2 | Go.dot cannot host an instrument today. Is that work part of phase 1? ([details](#godot-hosts-inserts-not-instruments)) | A separate track in the Go.dot repository. Euryale's first release does not wait for it | 1.9 |
-| Q3 | Plugin names and codes, fixed for good once a session has saved them | Company “Pix et Bel”, manufacturer `PxBl` as for the other plugins; `EuWd` “Euryale Wide”, `EuMo` “Euryale Multi-out” | 1.4 |
 | Q4 | Should the DAW be able to automate the hosted synth's own parameters? The PRD does not say | Not in the first release: MIDI CCs already reach every copy. Parameters can be added later without breaking sessions | nothing |
 | Q5 | Is the coordinator a library the other apps can use? | Yes: its own CMake target from day one, in this repository, with no JUCE in it. It becomes a submodule elsewhere only when an app asks for it | 1.0 |
 | Q6 | 32 slots? | Not in phase 1. The coordinator's limit is a constant, tested at 64; only the plugins stop at 16 | nothing |
-| Q7 | Logic is one of the three DAWs that hold the gates, and it was not found on the Mac mini. Can it be installed there? | Yes, before 1.2 if possible and before 1.6 at the latest, since it may decide the Multi-out bus layout. Samplitude (its installer is on the laptop) and FL Studio can come whenever convenient | 1.2, 1.6 |
-| Q8 | Euryale would be the second user of the OSCQuery plugin's library (`lib/oscquery`). Copy it, or give it its own repository now? | Its own repository, as that project already plans. It is shared work with Julien Bayle, so it needs agreement there | 1.7 |
+| Q7 | How do we test Logic? The author does not have it and is looking into it | Until then, test the AU version in Live and Reaper on the Mac mini, and with `auval`. That covers the format, not Logic's own bus handling. If nothing changes by 1.9, the release says “not tested in Logic” | 1.9 |
+| Q8 | Where should the OSCQuery library live? spatcore has none; it is in OSCQuery-Automation-plugin (`lib/oscquery`), whose plan gives it a repository of its own later | In spatcore, as `oscquery/`. WFS-DIY, XOA and Go.dot already use spatcore, and the library already builds the way Go.dot consumes spatcore, without compiling JUCE twice. The OSCQuery plugin then takes it from there | 1.7 |
 
 ## Facts checked on 2026-12-25
 
@@ -56,6 +58,8 @@ Read in the source of the neighbouring repositories and, for the DAWs and ADM-OS
 | ADM-OSC 1.0 has positions per object, numbered from 1 (`/adm/obj/{n}/xyz`, `/aed`), from -1 to 1. Its quick reference has no “jump” and no update rate | Good for sending positions to any renderer. Whether a move jumps or glides stays the renderer's choice |
 | WFS-DIY receives ADM-OSC positions today. XOA plans a subset | One sender can serve both |
 | OSCQuery-Automation-plugin has a tested library: OSC, OSCQuery client and server, network discovery, and a sender safe on the audio thread | Little network code to write: Q8 |
+| All the library's commits are the author's. Julien Bayle's one commit to that repository is a document, and his public fork has nothing ahead of it. The library's file headers do name him | Moving it waits for nobody. The author decides what the headers say when it moves |
+| spatcore has OSC parsing, receivers and a rate limiter, built around an application's message thread, and no OSCQuery | Its OSC code suits the apps; Euryale takes the library's instead |
 | JUCE knows 16-channel layouts with speaker meaning (9.1.6, third-order Ambisonics) and orders their channels by speaker | If a host picks one, channel 5 may not be slot 5. Stage 1.2 checks the order, not only the count |
 | `std::shuffle` and `std::uniform_int_distribution` may give different results with each compiler | Seeds need our own generator and draw, or a session changes when it moves from Windows to Mac |
 
@@ -64,18 +68,20 @@ Read in the source of the neighbouring repositories and, for the DAWs and ADM-OS
 | | Windows laptop | Mac mini (M4 Pro) | NUC (Ubuntu) |
 | --- | --- | --- | --- |
 | Hosts found | Reaper, Live 12, Bitwig | Reaper, Live 12, Bitwig, GarageBand | not reachable, to be listed |
-| Hosts to add | Samplitude, FL Studio if wanted | **Logic**, FL Studio if wanted | Reaper, Bitwig if missing |
+| Hosts to add | Samplitude, FL Studio if wanted | Logic if it becomes available, FL Studio if wanted | Reaper, Bitwig if missing |
 | Equator2 | yes | not found | no Linux version |
-| Surge XT | to install | to install | to install |
+| Surge XT | the author installs it | to install | to install |
 | Used for | daily work, first spikes | AU, `auval`, universal build | Linux build and tests |
 
-## Points where the PRD needs a decision
+## What changed in the PRD, and why
+
+The PRD already carries these changes. The reasons are kept here.
 
 ### Identical replay against measured tails
 
-The PRD wants the same MIDI, seed and settings to give the same slots every time. It also frees a slot when its output has been quiet for 200 ms. That second rule listens to the synth, and a synth with free-running LFOs or random phases never decays twice the same way. One tail ending 5 ms later can move a note to another slot, and with the PRD's defaults everything after it can follow.
+The PRD first wanted the same MIDI, seed and settings to give the same slots every time. It also freed a slot when its output has been quiet for 200 ms. That second rule listens to the synth, and a synth with free-running LFOs or random phases never decays twice the same way. One tail ending 5 ms later can move a note to another slot, and with the PRD's defaults everything after it can follow.
 
-Proposed:
+So:
 
 1. **The layout decides first, without looking at what is busy.** One note uses one draw. The sequence of *wanted* places is then identical on every run, in both modes below.
 2. **“Tail” setting.** *Measured* is the PRD's rule. *Fixed time* frees a slot a set time after release, counted in samples. With fixed time the final slots are identical too, at any block size.
@@ -96,7 +102,7 @@ Two different things travel over OSC, in opposite directions:
 | **Into Euryale** | Layout, options, seed, reseed, slot count, “Sync all”, test tones | OSC, described by Euryale's own OSCQuery server and announced on the network, so Go.dot finds it and offers its controls without typed addresses | Phase 1, stage 1.7 |
 | **Out of Euryale** | The position of each slot | ADM-OSC for any renderer that speaks it; plain OSC with WFS-DIY's addresses, or a pattern the user types; OSCQuery to find the renderer and its ranges | Phase 2 |
 
-The PRD puts all OSC in phase 2. Bringing the incoming half forward is a small addition, because the library exists, and it gives Go.dot its recall of layout and seed without waiting for instrument hosting. The PRD's goal stands: Euryale is still useful with the network switched off.
+The PRD first had all OSC in phase 2. Bringing the incoming half forward is a small addition, because the library exists, and it gives Go.dot its recall of layout and seed without waiting for instrument hosting. Euryale is still useful with the network switched off.
 
 ### Smaller amendments
 
@@ -105,6 +111,27 @@ The PRD puts all OSC in phase 2. Bringing the incoming half forward is a small a
 - **Chord spread without lookahead.** The first note cannot know how many will follow. It takes the centre, and later notes within the window alternate outwards. Exact centring needs phase 2's lookahead.
 - **Mono sum is (L+R)/2**, so a centred sound keeps its level. A synth with out-of-phase width will lose some of it; left only and right only are there for that.
 - **Engine interface.** `noteOn`, `noteOff`, `expression` and `global` gain a sample offset, `process` gains a sample count, and the engine states how many sources a note needs.
+
+## What comes from spatcore
+
+spatcore is a submodule, used as Go.dot uses it: we include its headers and never add its build. Its own targets bring GPU backends and a second copy of JUCE, which a plugin does not want.
+
+| Piece | Use in Euryale | Stage |
+| --- | --- | --- |
+| `io/TestSignalGenerator.h` | The bus spike's tones and the test tone per slot. It can step through the channels one by one, and its half-second ramp protects ears and loudspeakers. It needs no audio device | 1.2, 1.8 |
+| `rt/RtTripleBuffer.h` | Settings from the message thread to the audio thread, where neither ever waits. Standard C++ only | 1.4 |
+| `ui/TypedValue.h` | Reading typed numbers and units in the editor | 1.8 |
+| `dsp/OnePoleSmoother.h`, `dsp/EnvelopeFollower.h` | Level meters and fades | 1.4 |
+| `oscquery/`, once moved (Q8) | Remote control, then finding renderers | 1.7, phase 2 |
+| `controllers/lightpad/` | The touch layout on one or several Lightpads. It works in zones today, so it needs extending to follow a finger | phase 2 |
+| `dsp/LfoPhasor.h`, `dsp/LFOWaveforms.h`, `effects/` | Modulation and effects for the built-in synth | phase 3 |
+
+Not taken as they are:
+
+- `rt/AudioParallelFor.h`, for spreading copies over cores. It locks and waits on mutexes in the calling thread, which the PRD forbids on the audio thread. If 1.1 shows we need several cores, we write a version without locks, and offer it back to spatcore.
+- `rt/RtSnapshot.h`, for a similar reason: its own successor's notes say it can make the audio thread wait.
+
+The coordinator takes nothing from spatcore, because it must build with no JUCE at all. If other apps want the coordinator (Q5), spatcore is its natural home too.
 
 ## Architecture rules for phase 1
 
@@ -140,6 +167,7 @@ A repository that builds an empty plugin on three platforms, as VST3 and, on mac
 
 - CMake 3.22, C++20, presets, header and pin checks, and CI taken from OSCQuery-Automation-plugin. Tests run under `C` and `fr_FR`.
 - JUCE as a submodule at WFS-DIY's pin, 9.0.6 (`654bdbc7`), whose notes list fixes to both the AU and VST3 wrappers.
+- spatcore as a submodule, headers only, at the commit WFS-DIY uses (`3aba869`).
 - GPL headers in the house form, `THIRD_PARTY_NOTICES.md`, and a `README`.
 - `CLAUDE.md` holding the PRD's real-time rules, the slot-to-source rule and the detach rule.
 
@@ -167,7 +195,7 @@ It must answer:
 
 The second unknown: do 16 separate channels really arrive? It can run alongside 1.1.
 
-- A plugin with no hosting and a different tone on each of 16 outputs, as Wide and as Multi-out.
+- A plugin with no hosting and a different tone on each of 16 outputs, as Wide and as Multi-out, with spatcore's test signals.
 - Two Multi-out variants: 16 mono buses, and 8 stereo pairs.
 - A page that logs incoming MIDI, to see what each DAW does with MPE.
 - Save and reopen the session, and check the routing again.
@@ -184,17 +212,17 @@ The second unknown: do 16 separate channels really arrive? It can run alongside 
 | FL Studio (Windows, Mac) | | ✓ | ✓, and block sizes |
 | Cubase | | if available | if available |
 
-Logic loads only Audio Units, so the spike is built as AU as well as VST3.
+Logic loads only Audio Units, so the spike is built as AU as well as VST3. While there is no Logic, the AU runs in Live and Reaper on the Mac mini.
 
 The log must show VST3 note expression events too. JUCE drops them silently, so the spike needs a small patch to see them.
 
 Go.dot is not in the table: reading its code already answered the question.
 
-**Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Logic. The result settles mono buses or stereo pairs. If Logic is not available yet, the work goes on and this gate stays half open until it is; it must close before 1.6. The other DAWs' results are written down either way. **[ears]** for the routing inside each DAW.
+**Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Logic. The result settles mono buses or stereo pairs. Without Logic the work goes on, with the AU results from Live and Reaper, and Logic's line stays open. The other DAWs' results are written down either way. **[ears]** for the routing inside each DAW.
 
 ### 1.3 Coordinator · M
 
-The product itself, with no plugin around it. Needs Q1.
+The product itself, with no plugin around it.
 
 - **Allocator:** slot states, both tail modes, “when busy”, stealing order, same note same place.
 - **Layouts:** the six in the PRD. Each returns a *place*, not a slot. Our own random generator, with fixed reference results.
@@ -215,7 +243,7 @@ The recorded Lightpad clips the PRD asks for come from the author. **[ears]** Ge
 
 ### 1.4 First playable · M
 
-Euryale makes sound: one synth, 8 copies, in Reaper through the Wide version. Needs Q3.
+Euryale makes sound: one synth, 8 copies, in Reaper through the Wide version.
 
 - The hosted engine behind the engine interface, with silence detection per slot.
 - Load a synth from a list or a file. Scanning runs in a separate process, so a bad plugin cannot take the DAW down.
@@ -233,7 +261,7 @@ The copies stay in step with the master, without the player noticing.
 - After a copy, each instance gets the current pedal, bend and controllers again.
 - The hosted latency is reported to the DAW and follows changes.
 - Optional, if 1.2 shows Samplitude or another DAW needs it: receive VST3 note expression and turn it into the same per-note control as MPE. It is a patch to JUCE's VST3 wrapper, kept in the repository as Go.dot keeps its own. It can also come after the release.
-- 16 copies. If the CPU is too high, in this order: stay at 8, skip silent copies, then spread over cores.
+- 16 copies. If the CPU is too high, in this order: stay at 8, skip silent copies, then spread over cores, without locks.
 
 **Gate:** an automated test where the test synth hides an edit, and “Sync all” brings it to every copy. By hand, turning a knob while holding a chord changes every note, and a preset change does not click. **[ears]**
 
@@ -247,11 +275,11 @@ What was saved comes back, everywhere.
 - The Multi-out version, in the form 1.2 chose, as VST3 and AU.
 - Automatable layout, options, seed and “reseed”.
 
-**Gate:** save and reopen in Reaper and Live on Windows and Mac, and in Logic, gives the same sound and the same shuffle. Saving without the synth installed, then reinstalling it, loses nothing. `pluginval` and `auval` pass.
+**Gate:** save and reopen in Reaper and Live on Windows and Mac, as VST3 and as AU, and in Logic if available, gives the same sound and the same shuffle. Saving without the synth installed, then reinstalling it, loses nothing. `pluginval` and `auval` pass.
 
 ### 1.7 Remote control · S
 
-Go.dot, or anything that speaks OSC, drives Euryale's settings. Needs Q8.
+Go.dot, or anything that speaks OSC, drives Euryale's settings. It starts by moving the OSCQuery library (Q8).
 
 - An OSCQuery server describing the controls listed in [Control](#control-osc-adm-osc-and-oscquery), with their types and ranges, and announced on the network. Plain OSC on the same addresses works without discovery.
 - Several instances in one session each get a name and a port of their own.
@@ -311,7 +339,7 @@ Phase 2 gets its own plan after 1.4 has been played, since that is when we learn
 | 16 copies freeze the DAW while loading | 1.1 | Load copies one by one with progress shown, and play on those that are ready |
 | A preset change is invisible to the host | 1.1 | Copy after a burst of parameter changes, and keep “Sync all” |
 | A DAW sends per-note control only as note expression. Likely in Samplitude; Live is documented to use MIDI channels | 1.2 | Document it, then receive it in the VST3 wrapper when time allows |
-| Logic is only tested late, and wants another bus layout | 1.2, 1.6 | Get access before 1.6. The two Multi-out variants stay buildable until then |
+| Logic is tested late or never, and wants another bus layout | 1.2, 1.6 | Both Multi-out variants stay buildable. The release says what was tested |
 | Live will not route mono buses | 1.2 | Stereo pairs, with left and right as two slots |
 | A hosted synth crashes and takes the DAW with it | 1.4 on | Accepted in phase 1. Go.dot hosts plugins in separate processes, a model to look at later |
 | Echoes with gaps longer than 200 ms free a slot too early | 1.4 | Adjustable time and threshold, or the fixed-time mode |
