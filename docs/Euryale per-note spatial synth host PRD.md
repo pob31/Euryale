@@ -67,6 +67,7 @@ Every engine implements the same small contract:
 - `prepare(sampleRate, blockSize, slotCount)`
 - `sourcesPerNote()`: one in V1 and V2, more for the built-in synth
 - `noteOn(offset, noteId, slots, pitch, velocity)` and `noteOff(offset, noteId, velocity)`, where the offset is in samples within the block
+- `cut(offset, noteId, slot)`: another note takes the slot, so what sounds there fades, pedal or not
 - `expression(offset, noteId, dimension, value)` for per-note control
 - `global(offset, message)` for controllers that apply to every note
 - `process(outputs, sampleCount)`, filling one mono buffer per slot
@@ -97,7 +98,7 @@ V1 turns one hosted VST3 synth into 8 or 16 separate mono outputs. Numeric defau
 | Input | Behaviour |
 | --- | --- |
 | Standard MIDI | Note events go to the note’s instance. Sustain, pitch bend, CCs and channel pressure go to all |
-| MPE | Per-note bend, slide and pressure follow the note to its instance. Each instance alternates between two member channels, so after a steal the new note’s bend does not bend the old tail. Master-channel messages go to all |
+| MPE | Per-note bend, slide and pressure follow the note to its instance. Each instance alternates between two member channels, so after a steal the new note’s bend does not bend the old tail. A gesture that arrives with no key held waits 10 ms, because it may belong to the next note. Master-channel messages go to all |
 | All notes off, transport stop | Every instance is released, and every slot is freed once silent |
 
 ### Allocation
@@ -108,7 +109,7 @@ V1 turns one hosted VST3 synth into 8 or 16 separate mono outputs. Numeric defau
 - The layout chooses the wanted place first, without looking at which slots are busy. With the same MIDI, seed and settings, the wanted places are always the same. The final slots are also the same with fixed time; with measured tails they can differ, because a synth does not decay twice the same way.
 - When the wanted slot is busy, the “when busy” setting decides: use the nearest free slot (default), or steal the wanted one.
 - When every slot is busy, steal the oldest released note first, then the oldest held note.
-- “Same note, same place” sends a repeated pitch back to its last slot. It works with every layout.
+- “Same note, same place” sends a repeated pitch back to the place it last wanted, over its own tail if need be. It works with every layout.
 
 ### Layouts
 
@@ -265,3 +266,5 @@ A small VST3 instrument written for this project. Each instance plays a differen
 - **Decided by the author:** GPL-3; the two tail modes; the names Euryale Wide and Euryale Multi-out; Live, Reaper and Logic first, other DAWs if possible, no AAX; control over OSC and ADM-OSC, with OSCQuery.
 - **Corrected assumptions:** Go.dot hosts insert effects only. Replay cannot be identical when tails are measured on the synth. A chord's first note cannot know how many will follow. The V2 question about jumps in WFS-DIY is answered.
 - **Technical changes:** two MPE member channels per instance, 16 channels always shown to the host, (L+R)/2 for the mono sum, sample offsets and `sourcesPerNote()` in the engine interface, and OSC control of the settings moved from V2 to V1.
+
+**2026-12-26**, from the spikes and the coordinator: `cut` in the engine interface, the 10 ms wait for gestures with no key held, and “same note, same place” by wanted place.

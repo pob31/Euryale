@@ -259,6 +259,16 @@ The product itself, with no plugin around it.
 
 The recorded Lightpad clips the PRD asks for come from the author. **[ears]** Generated clips stand in until then.
 
+**Passed on Windows and macOS, 2026-12-26**; Linux is CI's to confirm. The coordinator is `lib/coordinator`, with 42 test cases that run in a few seconds. Four faults put in on purpose were each caught.
+
+- **Gestures without a held note wait ten milliseconds.** Live puts a channel's bend back to rest just before each new note, and passed on at once this would jerk the tail of the note before it. A note that starts within the wait takes the gesture; otherwise the released note gets it, ten milliseconds late.
+- **“Same note, same place” remembers the wanted place**, not the slot the note ended up in, so that measured tails cannot change what is wanted next. The note also takes its own tail's slot rather than moving next door.
+- **The engine interface gains `cut`:** another note takes this slot, so what sounds there must fade even with the pedal down.
+- A note-off releases every held note of its key and channel, so a key struck twice cannot leave one hanging.
+- Changing MPE on or off releases every note, since nobody could find them by their channel any more.
+- The MPE configuration message switches MPE on by itself, unless the setting says otherwise. Live sends it.
+- Still to come: the Lightpad clips, when the author's pad works. Generated clips and Live's trace stand in. **[ears]**
+
 ### 1.4 First playable · M
 
 Euryale makes sound: one synth, 8 copies, in Reaper through the Wide version.

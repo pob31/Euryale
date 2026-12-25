@@ -15,7 +15,13 @@
 # No JUCE on this line, on purpose: see ../CMakeLists.txt.
 add_executable(euryale_coordinator_tests
     Main.cpp
-    RandomTests.cpp)
+    Allocations.h
+    FakeEngine.h
+    AllocatorTests.cpp
+    LayoutTests.cpp
+    MpeTests.cpp
+    RandomTests.cpp
+    StressTests.cpp)
 
 target_include_directories(euryale_coordinator_tests SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/ThirdParty/doctest")
 target_link_libraries(euryale_coordinator_tests PRIVATE euryale::coordinator euryale::warnings)

@@ -16,14 +16,30 @@
 # it runs in tests without a DAW and any other application can use it. Its test executable
 # links nothing else, which is what proves it. Includes as <coordinator/...>.
 #
-# Stage 1.3 of the development plan fills it. Until then it holds the shared types and the
-# random generator, whose results must be the same on every platform.
+#   Coordinator   MIDI in, commands to a NoteEngine out. Notes, pedal, MPE, slots, stealing
+#   Layout        the rules that turn notes into places
+#   NoteEngine    what the coordinator asks of any engine: hosted copies or a built-in synth
+#   Random        the generator behind the seeds; its results are part of saved sessions
 
-add_library(euryale_coordinator INTERFACE)
+add_library(euryale_coordinator STATIC
+    coordinator/Coordinator.h
+    coordinator/Coordinator.cpp
+    coordinator/Layout.h
+    coordinator/Layout.cpp
+    coordinator/NoteEngine.h
+    coordinator/Random.h
+    coordinator/Settings.h
+    coordinator/Types.h)
 add_library(euryale::coordinator ALIAS euryale_coordinator)
 
-target_compile_features(euryale_coordinator INTERFACE cxx_std_20)
-target_include_directories(euryale_coordinator INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(euryale_coordinator PUBLIC cxx_std_20)
+target_include_directories(euryale_coordinator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(euryale_coordinator PRIVATE euryale::warnings)
+set_target_properties(euryale_coordinator PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(MSVC)
+    target_compile_options(euryale_coordinator PRIVATE /utf-8)
+endif()
 
 if(EURYALE_BUILD_TESTS)
     add_subdirectory(tests)

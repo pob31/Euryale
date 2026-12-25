@@ -16,3 +16,22 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+
+#include "Allocations.h"
+
+#include <cstdlib>
+#include <new>
+
+static thread_local int allocations = 0;
+
+int allocationsSoFar() noexcept { return allocations; }
+
+void* operator new (std::size_t size)
+{
+    ++allocations;
+    if (auto* memory = std::malloc (size > 0 ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+
+void operator delete (void* memory) noexcept               { std::free (memory); }
+void operator delete (void* memory, std::size_t) noexcept  { std::free (memory); }
