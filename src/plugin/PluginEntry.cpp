@@ -19,8 +19,6 @@
 
 #include "PluginProcessor.h"
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
-
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new euryale::PluginProcessor (euryale::Variant::EURYALE_VARIANT);

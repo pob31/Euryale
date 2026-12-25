@@ -86,7 +86,7 @@ jobs:
       - name: Configure
         run: cmake --preset ci-linux -DEURYALE_WARNINGS_AS_ERRORS=ON
       - name: Build (Debug)
-        run: cmake --build --preset ci-linux-debug
+        run: cmake --build --preset ci-linux-debug -- -k 0   # every error in one run
       - name: Test (Debug, C and fr_FR)
         run: xvfb-run -a ctest --preset ci-linux
       - name: Build the plugins (Release)
@@ -134,7 +134,7 @@ jobs:
       - name: Configure
         run: cmake --preset ci-macos -DEURYALE_WARNINGS_AS_ERRORS=ON
       - name: Build (Debug)
-        run: cmake --build --preset ci-macos-debug
+        run: cmake --build --preset ci-macos-debug -- -k 0   # every error in one run
       - name: Test (Debug, C and fr_FR)
         run: ctest --preset ci-macos
       - name: Build the plugins (Release)
@@ -186,7 +186,8 @@ jobs:
         shell: bash
         run: |
           curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Windows.zip"
-          unzip -q pluginval.zip -d pluginval
+          # The image has no unzip any more.
+          powershell -NoProfile -Command "Expand-Archive pluginval.zip pluginval"
           for plugin in "$WIDE/VST3/Euryale Wide.vst3" "$MULTIOUT/VST3/Euryale Multi-out.vst3"; do
             ./pluginval/pluginval.exe --strictness-level 5 --validate-in-process \
               --timeout-ms 300000 --validate "build/ci-windows/$plugin"
