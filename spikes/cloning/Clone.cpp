@@ -581,6 +581,15 @@ namespace
     }
 
     //==============================================================================
+    juce::File watchLog;
+
+    /** To the console, and to a file, so that nobody has to copy it. */
+    void log (const juce::String& line)
+    {
+        std::cout << line << std::endl;
+        watchLog.appendText (line + "\n");
+    }
+
     /** Prints what the master reports, gathered into bursts. */
     struct Watcher final : public juce::AudioProcessorListener, private juce::Timer
     {
@@ -598,19 +607,24 @@ namespace
         void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
         {
             const juce::ScopedLock lock (guard);
-            if (details.programChanged)           reports.add ("program");
-            if (details.parameterInfoChanged)     reports.add ("parameter info");
-            if (details.nonParameterStateChanged) reports.add ("other state");
-            if (details.latencyChanged)           reports.add ("latency");
+            juce::StringArray kinds;
+            if (details.programChanged)           kinds.add ("program");
+            if (details.parameterInfoChanged)     kinds.add ("parameter info");
+            if (details.nonParameterStateChanged) kinds.add ("other state");
+            if (details.latencyChanged)           kinds.add ("latency");
+            const auto kind = kinds.joinIntoString (" + ");
+            reports.set (kind, juce::String (reports[kind].getIntValue() + 1));
             last = Clock::now();
         }
 
         void timerCallback() override
         {
             const juce::ScopedLock lock (guard);
-            if ((parameters == 0 && reports.isEmpty()) || msSince (last) < 400.0) return;
-            std::cout << juce::Time::getCurrentTime().toString (false, true) << "  " << parameters << " parameter changes on " << different.size()
-                      << " parameters; reported: " << (reports.isEmpty() ? "nothing else" : reports.joinIntoString (", ")) << std::endl;
+            if ((parameters == 0 && reports.size() == 0) || msSince (last) < 400.0) return;
+            juce::StringArray counted;
+            for (const auto& kind : reports.getAllKeys()) counted.add (kind + " x" + reports[kind]);
+            log (juce::Time::getCurrentTime().toString (false, true) + "  " + juce::String (parameters) + " changes on " + juce::String (different.size())
+                   + " parameters; reported: " + (counted.isEmpty() ? juce::String ("nothing else") : counted.joinIntoString (", ")));
             parameters = 0;
             different.clear();
             reports.clear();
@@ -621,13 +635,16 @@ namespace
         juce::CriticalSection guard;
         int parameters = 0;
         juce::SortedSet<int> different;
-        juce::StringArray reports;
+        juce::StringPairArray reports;
         Clock::time_point last;
         bool settled = false;       // message thread
     };
 
     int watch (Host& host, int copies)
     {
+        watchLog = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("watch " + host.description.name + ".txt");
+        log ("== " + host.description.name + " " + host.description.version + ", " + juce::Time::getCurrentTime().toString (true, true));
+        std::cout << "loading; written to " << watchLog.getFullPathName() << std::endl;
         auto master = host.load();
         std::vector<Instance> others;
         for (int i = 1; i < copies; ++i) others.push_back (host.load());
@@ -684,8 +701,10 @@ namespace
                 after = std::max (after, nearest (play (*copy)));
             }
 
-            std::cout << "    master against itself " << juce::String (itself, 2) << " dB, copies before " << juce::String (before, 2) << " dB, after " << juce::String (after, 2)
-                      << " dB, ready in " << juce::roundToInt (slowest) << " ms: " << (after <= std::max (1.0, 1.5 * itself) ? "same" : "DIFFERENT") << std::endl;
+            const auto telling = before > std::max (1.0, 1.5 * itself);
+            log ("    master against itself " + juce::String (itself, 2) + " dB, copies before " + juce::String (before, 2) + " dB, after " + juce::String (after, 2)
+                   + " dB, ready in " + juce::String (juce::roundToInt (slowest)) + " ms: "
+                   + (after > std::max (1.0, 1.5 * itself) ? "DIFFERENT, " + differences (*master, *others[0]) : juce::String (telling ? "same" : "same, but it was before too")));
             watcher.settled = false;
             audio.resume();
         }
