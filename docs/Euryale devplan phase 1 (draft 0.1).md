@@ -1,0 +1,270 @@
+# Euryale: development plan, phase 1
+
+**Draft 0.1**, 2026-12-25, derived from the [PRD](<Euryale per-note spatial synth host PRD.md>) of the same date.
+
+Phase 1 is the PRD's V1: one hosted VST3 synth, 8 or 16 copies, one mono output per slot. Phase 2 (moving sources) and phase 3 (built-in synth) appear here only as [seams](#what-phase-1-leaves-ready-for-phases-2-and-3): what phase 1 must leave open so they bolt on without a rewrite.
+
+**Decided by the author, 2026-12-25:** the licence is GPL-3. The work goes straight to `main`, with a pull request only when one is useful. WFS-DIY, Go.dot and XOA are the first users.
+
+## How to read this
+
+- The PRD says what and why. This plan says in what order, and how we know a stage is finished.
+- Each stage ends with something that runs and a test that stays in CI. The next stage does not start before the gate is passed, or the author waives it.
+- Spikes are throwaway. They live in `spikes/`, never move into `src/`, and each ends with a written result in `docs/spikes/`.
+- Sizes are relative (S, M, L), not dates.
+- **[ears]** marks what only the author can judge: listening, or working in a DAW by hand.
+
+## What needs an answer
+
+Work can start without any of these. The last column says which stage each one blocks.
+
+| # | Question | Recommendation | Blocks |
+| --- | --- | --- | --- |
+| Q1 | The PRD promises identical replay, but the tail detector listens to the synth. Which one gives way? ([details](#identical-replay-against-measured-tails)) | A “tail” setting: *measured* (default) or *fixed time*. Identical replay is promised for the layout's choices always, and for the final slots with fixed time | 1.3 |
+| Q2 | Go.dot cannot host an instrument today. Is that work part of phase 1? ([details](#godot-hosts-inserts-not-instruments)) | A separate track in the Go.dot repository. Euryale's first release does not wait for it | 1.8 |
+| Q3 | Plugin names and codes, fixed for good once a session has saved them | Company “Pix et Bel”, manufacturer `PxBl` as for the other plugins; `EuWd` “Euryale Wide”, `EuMo` “Euryale Multi-out” | 1.4 |
+| Q4 | Should the DAW be able to automate the hosted synth's own parameters? The PRD does not say | Not in the first release: MIDI CCs already reach every copy. Parameters can be added later without breaking sessions | nothing |
+| Q5 | Is the coordinator a library the other apps can use? | Yes: its own CMake target from day one, in this repository, with no JUCE in it. It becomes a submodule elsewhere only when an app asks for it | 1.0 |
+| Q6 | 32 slots? | Not in phase 1. The coordinator's limit is a constant, tested at 64; only the plugins stop at 16 | nothing |
+| Q7 | Logic is on neither machine checked, and is in two of the PRD's gates. Can you get access to it? | If not, the first release says “not tested in Logic” | 1.2, 1.8 |
+
+## Facts checked on 2026-12-25
+
+Read in the source of the neighbouring repositories; nothing was run.
+
+| Fact | Consequence |
+| --- | --- |
+| Go.dot hosts plugins as inserts only. It asks for mono, stereo or the cue's width, in and out, and hands the plugin an empty MIDI buffer (`PluginLoad.cpp`, `PluginHostChild.cpp`) | The PRD's Go.dot section needs new work in Go.dot: Q2 |
+| Go.dot's matrix is built: consecutive outputs from a chosen first one, files up to 64 channels wide (namespace draft §156) | The outputs the PRD wants exist. What is missing is an instrument to feed them |
+| WFS-DIY mutes, moves and unmutes when a delay jumps by more than about 30 ms, roughly 10 m. Smaller moves glide (`DelayTargetSmoother.h`). No “jump” message was found | Partly answers the PRD's phase 2 question. A slot parked while silent is fine; a short jump during a note still slides |
+| WFS-DIY and XOA both take 64 inputs | Room for 16 slots, and for several instances of Euryale |
+| JUCE's VST3 hosting creates, prepares and restores plugins on the message thread only | Loading 16 copies blocks the DAW's interface. Stage 1.1 measures for how long |
+| JUCE's `setStateInformation` takes no lock against `processBlock`, while `prepareToPlay` and `reset` hold a spin lock the audio thread would wait on | An instance leaves the audio thread before we touch it: see [the detach rule](#the-detach-rule) |
+| When a hosted synth maps MIDI to parameters, JUCE reports those changes to parameter listeners, from the audio thread | Naive mirroring would copy one note's bend to every slot. Mirroring must tell an edit from a performance |
+| JUCE has no VST3 note expression, neither as plugin nor as host. MPE travels as MIDI channels | A DAW that converts MPE to note expression will lose it on the way in. Stage 1.2 logs what each DAW sends |
+| JUCE knows 16-channel layouts with speaker meaning (9.1.6, third-order Ambisonics) and orders their channels by speaker | If a host picks one, channel 5 may not be slot 5. Stage 1.2 checks the order, not only the count |
+| `std::shuffle` and `std::uniform_int_distribution` may give different results with each compiler | Seeds need our own generator and draw, or a session changes when it moves from Windows to Mac |
+
+### Machines
+
+| | Windows laptop | Mac mini (M4 Pro) | NUC (Ubuntu) |
+| --- | --- | --- | --- |
+| Hosts | Reaper, Live 12, Bitwig | Reaper, Live 12, Bitwig, GarageBand | not reachable, to be listed |
+| Equator2 | yes | not found | no Linux version |
+| Surge XT | to install | to install | to install |
+| Used for | daily work, first spikes | AU, `auval`, universal build | Linux build and tests |
+
+Cubase was not found on the first two either.
+
+## Points where the PRD needs a decision
+
+### Identical replay against measured tails
+
+The PRD wants the same MIDI, seed and settings to give the same slots every time. It also frees a slot when its output has been quiet for 200 ms. That second rule listens to the synth, and a synth with free-running LFOs or random phases never decays twice the same way. One tail ending 5 ms later can move a note to another slot, and with the PRD's defaults everything after it can follow.
+
+Proposed:
+
+1. **The layout decides first, without looking at what is busy.** One note uses one draw. The sequence of *wanted* places is then identical on every run, in both modes below.
+2. **“Tail” setting.** *Measured* is the PRD's rule. *Fixed time* frees a slot a set time after release, counted in samples. With fixed time the final slots are identical too, at any block size.
+3. The interface says which guarantee is active.
+
+### Go.dot hosts inserts, not instruments
+
+To load Euryale, Go.dot needs an instrument kind of plugin (no audio in, MIDI in, up to 16 channels out), a cue that sends it notes, and a route from its outputs to the matrix. Its rule that a cue never instantiates anything on GO fits well. That design belongs in Go.dot's own plan.
+
+Until then Euryale runs beside Go.dot, standalone or in a DAW, and Go.dot's MIDI cues play it. This covers notes; recalling a layout or a seed needs a MIDI mapping, which stage 1.6 includes.
+
+### Smaller amendments
+
+- **Two member channels per copy, not one.** After a steal the old tail and the new note share a synth. On one MPE channel, bending the new note bends the old tail. Alternating between two channels avoids it.
+- **Outputs are always 16.** The slot count decides how many copies load, never how many channels the host sees. Unused channels stay silent, so changing 8 to 16 needs no bus change.
+- **Chord spread without lookahead.** The first note cannot know how many will follow. It takes the centre, and later notes within the window alternate outwards. Exact centring needs phase 2's lookahead.
+- **Mono sum is (L+R)/2**, so a centred sound keeps its level. A synth with out-of-phase width will lose some of it; left only and right only are there for that.
+- **Engine interface.** `noteOn`, `noteOff`, `expression` and `global` gain a sample offset, `process` gains a sample count, and the engine states how many sources a note needs.
+
+## Architecture rules for phase 1
+
+```
+lib/coordinator/   notes, slots, layouts, MPE routing. Plain C++20, no JUCE. Own tests
+src/engine/        the engine interface, and the hosted engine (N copies of one VST3)
+src/plugin/        one processor, two plugin entries (Wide, Multi-out) and the standalone
+src/editor/        the one screen
+tests/synth/       the test synth, a small VST3
+tests/             coordinator, engine and offline render tests
+spikes/            throwaway
+docs/spikes/       their results
+```
+
+### The detach rule
+
+The message thread never touches an instance the audio thread may be running. Each slot is in one of four states:
+
+`live → fading out → detached → fading in → live`
+
+Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. When the host has stopped calling the plugin there is no one to announce it, so that case needs its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
+
+### Real-time
+
+The PRD's rules apply as written. Tests run the audio path under a trap that fails on any allocation or lock in our code. JUCE's own hosting takes a spin lock at each block; the detach rule keeps it uncontended.
+
+## Stages
+
+### 1.0 Scaffold · S
+
+A repository that builds an empty plugin on three platforms.
+
+- CMake 3.22, C++20, presets, header and pin checks, and CI taken from OSCQuery-Automation-plugin. Tests run under `C` and `fr_FR`.
+- JUCE as a submodule at WFS-DIY's pin, 9.0.6 (`654bdbc7`), whose notes list fixes to both the AU and VST3 wrappers.
+- GPL headers in the house form, `THIRD_PARTY_NOTICES.md`, and a `README`.
+- `CLAUDE.md` holding the PRD's real-time rules, the slot-to-source rule and the detach rule.
+
+**Gate:** CI is green on Windows, macOS and Linux, with `pluginval` passing on the empty plugin.
+
+### 1.1 Cloning spike · M
+
+The first unknown: can a synth be copied cleanly, and what does it cost?
+
+- A small command line host. Load a synth, copy its state to 7 then 15 others, play the same note on each, and compare.
+- A first version of the test synth, as the control: when a real synth misbehaves we need to know whether the fault is ours. It has a per-instance tone, a set tail and latency, a readable state, edits hidden from its parameters, and MPE mapped to parameters.
+- Run it on the test synth, Surge XT and Equator2.
+
+It must answer:
+
+1. Do all copies sound the same after a state copy? Compare spectrum and level, since free-running phases rule out comparing samples.
+2. How long do 8 and 16 copies take to load and to receive a state? How much memory and CPU?
+3. What does the master report when a preset is loaded in its editor? This decides how we trigger the full copy.
+4. Is the MPE setting part of the state?
+5. Do 16 copies pass the synth's own licence check? **[ears]**
+
+**Gate:** the PRD's. All copies sound the same after a preset change, and nothing reaches the outputs during the copy. If Equator2 fails and Surge XT passes, continue and start the list of tested synths.
+
+### 1.2 Bus spike · S
+
+The second unknown: do 16 separate channels really arrive? It can run alongside 1.1.
+
+- A plugin with no hosting and a different tone on each of 16 outputs, as Wide and as Multi-out.
+- Two Multi-out variants: 16 mono buses, and 8 stereo pairs.
+- A page that logs incoming MIDI, to see what each DAW does with MPE.
+- Save and reopen the session, and check the routing again.
+
+| | Wide | Multi-out | MPE log |
+| --- | --- | --- | --- |
+| Reaper (Windows, Mac, Linux) | ✓ | ✓ | ✓ |
+| Live 12 (Windows, Mac) | | ✓ | ✓ |
+| Bitwig (Windows, Mac) | | ✓ | ✓ |
+| Logic, Cubase | | if available | if available |
+
+Go.dot is not in the table: reading its code already answered the question.
+
+**Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Bitwig. The result settles mono buses or stereo pairs. **[ears]** for the routing inside Live and Bitwig.
+
+### 1.3 Coordinator · M
+
+The product itself, with no plugin around it. Needs Q1.
+
+- **Allocator:** slot states, both tail modes, “when busy”, stealing order, same note same place.
+- **Layouts:** the six in the PRD. Each returns a *place*, not a slot. Our own random generator, with fixed reference results.
+- **MIDI routing:** standard and MPE. MPE turns on by a setting or by the MPE configuration message.
+  - Bend, slide and pressure that arrive *before* a note-on are kept per channel and sent to the chosen copy just ahead of the note.
+  - After a release they still follow the note until its channel is reused.
+- **Reset** on transport start, on a MIDI trigger, or never.
+- Two fake engines: one with programmable tails, one that asks for three sources per note.
+
+**Gate:** all automated tests pass without a DAW, on three platforms:
+
+- the same clip gives the same places on every run, and the same slots in fixed-time mode, whatever the block size;
+- no slot is reused before its tail ends, except by stealing;
+- no stuck notes after thousands of random sequences of notes, pedal, stops and layout changes;
+- the three-source engine works with no change to the coordinator.
+
+The recorded Lightpad clips the PRD asks for come from the author. **[ears]** Generated clips stand in until then.
+
+### 1.4 First playable · M
+
+Euryale makes sound: one synth, 8 copies, in Reaper through the Wide version. Needs Q3.
+
+- The hosted engine behind the engine interface, with silence detection per slot.
+- Load a synth from a list or a file. Scanning runs in a separate process, so a bad plugin cannot take the DAW down.
+- The master's editor window. State copy by hand with “Sync all”.
+- A plain interface: synth name, Edit, layout, slot lights.
+
+**Gate:** Surge XT and Equator2 play chords across 8 outputs into WFS-DIY, one source per note. **[ears]** Everything after this is refinement, so this is the time to question the design.
+
+### 1.5 One synth, many copies · M
+
+The copies stay in step with the master, without the player noticing.
+
+- Parameter mirroring as it happens. It skips read-only parameters and changes that come from MIDI, so one note's gesture stays on its slot.
+- Full state copy on preset load, triggered by what 1.1 found, through the detach rule.
+- After a copy, each instance gets the current pedal, bend and controllers again.
+- The hosted latency is reported to the DAW and follows changes.
+- 16 copies. If the CPU is too high, in this order: stay at 8, skip silent copies, then spread over cores.
+
+**Gate:** an automated test where the test synth hides an edit, and “Sync all” brings it to every copy. By hand, turning a knob while holding a chord changes every note, and a preset change does not click. **[ears]**
+
+### 1.6 Sessions and outputs · M
+
+What was saved comes back, everywhere.
+
+- A versioned state: which engine, the synth's identity, one copy of its state, and all settings. Wide and Multi-out read each other's.
+- A missing synth keeps its saved state byte for byte, and the interface names it.
+- Reopening a session loads the synth before the first block is rendered whenever the host allows it, so a bounce never starts silent.
+- The Multi-out version, in the form 1.2 chose. AU on macOS.
+- Automatable layout, options, seed and “reseed”. The same controls can be mapped to MIDI, which is how Go.dot recalls them for now.
+
+**Gate:** save and reopen in Reaper, Live and Bitwig on Windows and Mac gives the same sound and the same shuffle. Saving without the synth installed, then reinstalling it, loses nothing. `pluginval` and `auval` pass.
+
+### 1.7 Interface · S
+
+The PRD's single screen: synth name and Edit, the row of slots with note and level, layout and options, CPU, and a test tone per slot.
+
+- It also shows the tail mode and its guarantee, a missing synth, and a copy in progress.
+- Colour is never the only sign of a state, as in Go.dot.
+
+**Gate:** the author patches 16 channels into WFS-DIY using the test tones alone, then plays, without reading a manual. **[ears]**
+
+### 1.8 Acceptance and release · M
+
+- The PRD's acceptance list, with the changes agreed under Q2 and Q7.
+- One hour of Equator2, 8 slots, 48 kHz / 128 samples, with no dropout. The same on Linux with Surge XT.
+- 16 channels into 16 WFS-DIY inputs, and the same into XOA if it is far enough along.
+- Installers for three platforms from the existing scripts, a short user guide, and the list of tested synths.
+
+**Gate:** a tagged release that the author has used on real material. **[ears]**
+
+### Order
+
+1.0 comes first. 1.1 and 1.2 can then run together, and 1.3 does not depend on either, so it can start as soon as 1.0 is done. From 1.4 on, each stage needs the one before.
+
+## What phase 1 leaves ready for phases 2 and 3
+
+Each seam costs little now and has a test, so it cannot quietly close.
+
+| Later need | What phase 1 does | Test |
+| --- | --- | --- |
+| **Phase 2: any free slot, position sent separately** | Layouts return a place. A small resolver turns it into a slot; in phase 1, place *n* is slot *n*. Phase 2 adds a second resolver | Layouts run with more places than slots |
+| **Phase 2: positions over OSC** | Every placement is published as an event: note, slot, place, time. Phase 1 feeds only the interface and the tests from it | A listener rebuilds the slot list from events alone |
+| **Phase 2: lookahead** | Every decision carries a sample time, separate from the time the engine plays it. Phase 1 uses a delay of zero | The coordinator runs with a 50 ms delay |
+| **Phase 2: next position parked early** | Sequence, shuffle and random can say what comes next without consuming it | Peek, then draw, gives the same place |
+| **Phase 2: gestures** | Bend, slide and pressure stay attached to the note in the coordinator, before they reach the synth | Covered by the MPE tests |
+| **Phase 3: several sources per note** | Slots are given to sources. The engine says how many it wants | The three-source fake engine |
+| **Phase 3: built-in synth beside the host** | The engine is chosen at run time and named in the saved state. `isSilent` belongs to the engine, so a built-in synth can answer exactly | A session naming an unknown engine is kept intact |
+
+The spatial controls then arrive as a panel beside the layout, plus one sender listening to placement events. The built-in synth arrives as a second engine in the same list as the hosted VST3s. That makes Euryale self-sufficient while it stays a host.
+
+Phase 2 gets its own plan after 1.4 has been played, since that is when we learn what moving a note should feel like. OSC and discovery code can then come from OSCQuery-Automation-plugin, under the same licence.
+
+## Risks to watch
+
+| Risk | Where it shows | Response |
+| --- | --- | --- |
+| 16 copies freeze the DAW while loading | 1.1 | Load copies one by one with progress shown, and play on those that are ready |
+| A preset change is invisible to the host | 1.1 | Copy after a burst of parameter changes, and keep “Sync all” |
+| A DAW sends MPE only as note expression | 1.2 | Document it, or handle note expression in the VST3 wrapper later |
+| Live will not route mono buses | 1.2 | Stereo pairs, with left and right as two slots |
+| A hosted synth crashes and takes the DAW with it | 1.4 on | Accepted in phase 1. Go.dot hosts plugins in separate processes, a model to look at later |
+| Echoes with gaps longer than 200 ms free a slot too early | 1.4 | Adjustable time and threshold, or the fixed-time mode |
+
+## Not in phase 1
+
+OSC, positions, gestures, the touch layout, the built-in synth, CLAP, AAX, AUv3, hosting AU or CLAP synths, multitimbral synths, 32 slots, and changes inside Go.dot, WFS-DIY or XOA.
