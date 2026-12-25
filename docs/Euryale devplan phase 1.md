@@ -11,6 +11,7 @@ Phase 1 is the PRD's V1: one hosted VST3 synth, 8 or 16 copies, one mono output 
 - **Ableton Live, Reaper and Logic come first.** They hold the gates: a stage is not finished until it works there. For Logic that depends on finding a way to test it (Q7).
 - Bitwig, FL Studio and Samplitude (which the author uses) are supported if possible. We test them and publish what we find, but a problem there does not hold up a stage. No AAX, so no Pro Tools.
 - Control is over OSC and ADM-OSC, with OSCQuery beside them, since Go.dot and WFS-DIY both speak it. How that divides between the phases is in [Control](#control-osc-adm-osc-and-oscquery).
+- Go.dot gets instrument hosting later, together with playing MIDI tracks and files. That work spans both repositories, and Euryale's first release does not wait for it.
 - Two tail modes, *measured* and *fixed time*.
 - Two plugins, “Euryale Wide” (`EuWd`) and “Euryale Multi-out” (`EuMo`), company “Pix et Bel”, manufacturer `PxBl`. Fixed for good once a session has saved them.
 - The PRD is a guide. It is amended when the project needs it, and lists its own amendments.
@@ -26,11 +27,10 @@ Phase 1 is the PRD's V1: one hosted VST3 synth, 8 or 16 copies, one mono output 
 
 ## What needs an answer
 
-Work can start without any of these. The last column says which stage each one blocks. Until the author says otherwise, the recommendation is what gets built. Q1 (tail modes) and Q3 (plugin names) are answered above.
+Work can start without any of these. The last column says which stage each one blocks. Until the author says otherwise, the recommendation is what gets built. Q1 (tail modes), Q2 (Go.dot) and Q3 (plugin names) are answered above.
 
 | # | Question | Recommendation | Blocks |
 | --- | --- | --- | --- |
-| Q2 | Go.dot cannot host an instrument today. Is that work part of phase 1? ([details](#godot-hosts-inserts-not-instruments)) | A separate track in the Go.dot repository. Euryale's first release does not wait for it | 1.9 |
 | Q4 | Should the DAW be able to automate the hosted synth's own parameters? The PRD does not say | Not in the first release: MIDI CCs already reach every copy. Parameters can be added later without breaking sessions | nothing |
 | Q5 | Is the coordinator a library the other apps can use? | Yes: its own CMake target from day one, in this repository, with no JUCE in it. It becomes a submodule elsewhere only when an app asks for it | 1.0 |
 | Q6 | 32 slots? | Not in phase 1. The coordinator's limit is a constant, tested at 64; only the plugins stop at 16 | nothing |
@@ -43,7 +43,7 @@ Read in the source of the neighbouring repositories and, for the DAWs and ADM-OS
 
 | Fact | Consequence |
 | --- | --- |
-| Go.dot hosts plugins as inserts only. It asks for mono, stereo or the cue's width, in and out, and hands the plugin an empty MIDI buffer (`PluginLoad.cpp`, `PluginHostChild.cpp`) | The PRD's Go.dot section needs new work in Go.dot: Q2 |
+| Go.dot hosts plugins as inserts only. It asks for mono, stereo or the cue's width, in and out, and hands the plugin an empty MIDI buffer (`PluginLoad.cpp`, `PluginHostChild.cpp`) | The PRD's Go.dot section needs new work in Go.dot, decided for later |
 | Go.dot's matrix is built: consecutive outputs from a chosen first one, files up to 64 channels wide (namespace draft §156) | The outputs the PRD wants exist. What is missing is an instrument to feed them |
 | WFS-DIY mutes, moves and unmutes when a delay jumps by more than about 30 ms, roughly 10 m. Smaller moves glide (`DelayTargetSmoother.h`). No “jump” message was found | Partly answers the PRD's phase 2 question. A slot parked while silent is fine; a short jump during a note still slides |
 | WFS-DIY and XOA both take 64 inputs | Room for 16 slots, and for several instances of Euryale |
@@ -89,7 +89,7 @@ So:
 
 ### Go.dot hosts inserts, not instruments
 
-To load Euryale, Go.dot needs an instrument kind of plugin (no audio in, MIDI in, up to 16 channels out), a cue that sends it notes, and a route from its outputs to the matrix. Its rule that a cue never instantiates anything on GO fits well. That design belongs in Go.dot's own plan.
+To load Euryale, Go.dot needs an instrument kind of plugin (no audio in, MIDI in, up to 16 channels out), a cue that plays a MIDI track or file into it, and a route from its outputs to the matrix. Its rule that a cue never instantiates anything on GO fits well. That design belongs in Go.dot's own plan.
 
 Until then Euryale runs beside Go.dot, standalone or in a DAW. Go.dot's MIDI cues play it, and its OSC cues recall the layout and the seed (stage 1.7).
 
@@ -300,7 +300,7 @@ The PRD's single screen: synth name and Edit, the row of slots with note and lev
 
 ### 1.9 Acceptance and release · M
 
-- The PRD's acceptance list, with the changes agreed under Q2 and Q7.
+- The PRD's acceptance list, with the change agreed under Q7.
 - One hour of Equator2, 8 slots, 48 kHz / 128 samples, with no dropout. The same on Linux with Surge XT.
 - 16 channels into 16 WFS-DIY inputs, and the same into XOA if it is far enough along.
 - The DAW table of 1.2 run again on the finished plugin, and published as “tested in”.
