@@ -1,10 +1,16 @@
 # Euryale: development plan, phase 1
 
-**Draft 0.1**, 2026-12-25, derived from the [PRD](<Euryale per-note spatial synth host PRD.md>) of the same date.
+**Draft 0.2**, 2026-12-25, derived from the [PRD](<Euryale per-note spatial synth host PRD.md>) of the same date.
 
 Phase 1 is the PRD's V1: one hosted VST3 synth, 8 or 16 copies, one mono output per slot. Phase 2 (moving sources) and phase 3 (built-in synth) appear here only as [seams](#what-phase-1-leaves-ready-for-phases-2-and-3): what phase 1 must leave open so they bolt on without a rewrite.
 
 **Decided by the author, 2026-12-25:** the licence is GPL-3. The work goes straight to `main`, with a pull request only when one is useful. WFS-DIY, Go.dot and XOA are the first users.
+
+**Also decided that day (draft 0.2):**
+
+- **Ableton Live, Reaper and Logic come first.** They hold the gates: a stage is not finished until it works there.
+- Bitwig, FL Studio and Samplitude (which the author uses) are supported if possible. We test them and publish what we find, but a problem there does not hold up a stage. No AAX, so no Pro Tools.
+- Control is over OSC and ADM-OSC, with OSCQuery beside them, since Go.dot and WFS-DIY both speak it. How that divides between the phases is proposed in [Control](#control-osc-adm-osc-and-oscquery).
 
 ## How to read this
 
@@ -21,16 +27,17 @@ Work can start without any of these. The last column says which stage each one b
 | # | Question | Recommendation | Blocks |
 | --- | --- | --- | --- |
 | Q1 | The PRD promises identical replay, but the tail detector listens to the synth. Which one gives way? ([details](#identical-replay-against-measured-tails)) | A “tail” setting: *measured* (default) or *fixed time*. Identical replay is promised for the layout's choices always, and for the final slots with fixed time | 1.3 |
-| Q2 | Go.dot cannot host an instrument today. Is that work part of phase 1? ([details](#godot-hosts-inserts-not-instruments)) | A separate track in the Go.dot repository. Euryale's first release does not wait for it | 1.8 |
+| Q2 | Go.dot cannot host an instrument today. Is that work part of phase 1? ([details](#godot-hosts-inserts-not-instruments)) | A separate track in the Go.dot repository. Euryale's first release does not wait for it | 1.9 |
 | Q3 | Plugin names and codes, fixed for good once a session has saved them | Company “Pix et Bel”, manufacturer `PxBl` as for the other plugins; `EuWd` “Euryale Wide”, `EuMo` “Euryale Multi-out” | 1.4 |
 | Q4 | Should the DAW be able to automate the hosted synth's own parameters? The PRD does not say | Not in the first release: MIDI CCs already reach every copy. Parameters can be added later without breaking sessions | nothing |
 | Q5 | Is the coordinator a library the other apps can use? | Yes: its own CMake target from day one, in this repository, with no JUCE in it. It becomes a submodule elsewhere only when an app asks for it | 1.0 |
 | Q6 | 32 slots? | Not in phase 1. The coordinator's limit is a constant, tested at 64; only the plugins stop at 16 | nothing |
-| Q7 | Logic is on neither machine checked, and is in two of the PRD's gates. Can you get access to it? | If not, the first release says “not tested in Logic” | 1.2, 1.8 |
+| Q7 | Logic is one of the three DAWs that hold the gates, and it was not found on the Mac mini. Can it be installed there? | Yes, before 1.2 if possible and before 1.6 at the latest, since it may decide the Multi-out bus layout. Samplitude (its installer is on the laptop) and FL Studio can come whenever convenient | 1.2, 1.6 |
+| Q8 | Euryale would be the second user of the OSCQuery plugin's library (`lib/oscquery`). Copy it, or give it its own repository now? | Its own repository, as that project already plans. It is shared work with Julien Bayle, so it needs agreement there | 1.7 |
 
 ## Facts checked on 2026-12-25
 
-Read in the source of the neighbouring repositories; nothing was run.
+Read in the source of the neighbouring repositories and, for the DAWs and ADM-OSC, in the [published documentation](#sources). Nothing was run.
 
 | Fact | Consequence |
 | --- | --- |
@@ -41,7 +48,14 @@ Read in the source of the neighbouring repositories; nothing was run.
 | JUCE's VST3 hosting creates, prepares and restores plugins on the message thread only | Loading 16 copies blocks the DAW's interface. Stage 1.1 measures for how long |
 | JUCE's `setStateInformation` takes no lock against `processBlock`, while `prepareToPlay` and `reset` hold a spin lock the audio thread would wait on | An instance leaves the audio thread before we touch it: see [the detach rule](#the-detach-rule) |
 | When a hosted synth maps MIDI to parameters, JUCE reports those changes to parameter listeners, from the audio thread | Naive mirroring would copy one note's bend to every slot. Mirroring must tell an edit from a performance |
-| JUCE has no VST3 note expression, neither as plugin nor as host. MPE travels as MIDI channels | A DAW that converts MPE to note expression will lose it on the way in. Stage 1.2 logs what each DAW sends |
+| JUCE has no VST3 note expression, neither as plugin nor as host. It carries MPE as MIDI channels | Any DAW that sends per-note control only as note expression loses it at our door |
+| Samplitude's 2025 manual describes per-note control through VST3 note expression | The author's own DAW may be such a case. Stage 1.2 finds out |
+| Live, in MPE mode, sends each note on its own MIDI channel. It cannot tell by itself that a VST3 supports MPE: the user switches it on, or Ableton adds the plugin to its list | Works with JUCE as it is. The user guide says how to switch it on, and we ask Ableton to list Euryale |
+| Samplitude can make one track per instrument output, mono or stereo as the plugin declares | Mono buses look possible there |
+| FL Studio sends blocks of varying size unless told otherwise | Nothing may depend on the block size. The coordinator's tests already cover this; the hosted engine's must too |
+| ADM-OSC 1.0 has positions per object, numbered from 1 (`/adm/obj/{n}/xyz`, `/aed`), from -1 to 1. Its quick reference has no “jump” and no update rate | Good for sending positions to any renderer. Whether a move jumps or glides stays the renderer's choice |
+| WFS-DIY receives ADM-OSC positions today. XOA plans a subset | One sender can serve both |
+| OSCQuery-Automation-plugin has a tested library: OSC, OSCQuery client and server, network discovery, and a sender safe on the audio thread | Little network code to write: Q8 |
 | JUCE knows 16-channel layouts with speaker meaning (9.1.6, third-order Ambisonics) and orders their channels by speaker | If a host picks one, channel 5 may not be slot 5. Stage 1.2 checks the order, not only the count |
 | `std::shuffle` and `std::uniform_int_distribution` may give different results with each compiler | Seeds need our own generator and draw, or a session changes when it moves from Windows to Mac |
 
@@ -49,12 +63,11 @@ Read in the source of the neighbouring repositories; nothing was run.
 
 | | Windows laptop | Mac mini (M4 Pro) | NUC (Ubuntu) |
 | --- | --- | --- | --- |
-| Hosts | Reaper, Live 12, Bitwig | Reaper, Live 12, Bitwig, GarageBand | not reachable, to be listed |
+| Hosts found | Reaper, Live 12, Bitwig | Reaper, Live 12, Bitwig, GarageBand | not reachable, to be listed |
+| Hosts to add | Samplitude, FL Studio if wanted | **Logic**, FL Studio if wanted | Reaper, Bitwig if missing |
 | Equator2 | yes | not found | no Linux version |
 | Surge XT | to install | to install | to install |
 | Used for | daily work, first spikes | AU, `auval`, universal build | Linux build and tests |
-
-Cubase was not found on the first two either.
 
 ## Points where the PRD needs a decision
 
@@ -72,7 +85,18 @@ Proposed:
 
 To load Euryale, Go.dot needs an instrument kind of plugin (no audio in, MIDI in, up to 16 channels out), a cue that sends it notes, and a route from its outputs to the matrix. Its rule that a cue never instantiates anything on GO fits well. That design belongs in Go.dot's own plan.
 
-Until then Euryale runs beside Go.dot, standalone or in a DAW, and Go.dot's MIDI cues play it. This covers notes; recalling a layout or a seed needs a MIDI mapping, which stage 1.6 includes.
+Until then Euryale runs beside Go.dot, standalone or in a DAW. Go.dot's MIDI cues play it, and its OSC cues recall the layout and the seed (stage 1.7).
+
+### Control: OSC, ADM-OSC and OSCQuery
+
+Two different things travel over OSC, in opposite directions:
+
+| | What | Protocol | When |
+| --- | --- | --- | --- |
+| **Into Euryale** | Layout, options, seed, reseed, slot count, “Sync all”, test tones | OSC, described by Euryale's own OSCQuery server and announced on the network, so Go.dot finds it and offers its controls without typed addresses | Phase 1, stage 1.7 |
+| **Out of Euryale** | The position of each slot | ADM-OSC for any renderer that speaks it; plain OSC with WFS-DIY's addresses, or a pattern the user types; OSCQuery to find the renderer and its ranges | Phase 2 |
+
+The PRD puts all OSC in phase 2. Bringing the incoming half forward is a small addition, because the library exists, and it gives Go.dot its recall of layout and seed without waiting for instrument hosting. The PRD's goal stands: Euryale is still useful with the network switched off.
 
 ### Smaller amendments
 
@@ -89,6 +113,7 @@ lib/coordinator/   notes, slots, layouts, MPE routing. Plain C++20, no JUCE. Own
 src/engine/        the engine interface, and the hosted engine (N copies of one VST3)
 src/plugin/        one processor, two plugin entries (Wide, Multi-out) and the standalone
 src/editor/        the one screen
+src/remote/        OSC in and the OSCQuery server; in phase 2, positions out
 tests/synth/       the test synth, a small VST3
 tests/             coordinator, engine and offline render tests
 spikes/            throwaway
@@ -111,14 +136,14 @@ The PRD's rules apply as written. Tests run the audio path under a trap that fai
 
 ### 1.0 Scaffold · S
 
-A repository that builds an empty plugin on three platforms.
+A repository that builds an empty plugin on three platforms, as VST3 and, on macOS, AU.
 
 - CMake 3.22, C++20, presets, header and pin checks, and CI taken from OSCQuery-Automation-plugin. Tests run under `C` and `fr_FR`.
 - JUCE as a submodule at WFS-DIY's pin, 9.0.6 (`654bdbc7`), whose notes list fixes to both the AU and VST3 wrappers.
 - GPL headers in the house form, `THIRD_PARTY_NOTICES.md`, and a `README`.
 - `CLAUDE.md` holding the PRD's real-time rules, the slot-to-source rule and the detach rule.
 
-**Gate:** CI is green on Windows, macOS and Linux, with `pluginval` passing on the empty plugin.
+**Gate:** CI is green on Windows, macOS and Linux, with `pluginval` passing on the empty plugin, and `auval` on macOS.
 
 ### 1.1 Cloning spike · M
 
@@ -149,14 +174,23 @@ The second unknown: do 16 separate channels really arrive? It can run alongside 
 
 | | Wide | Multi-out | MPE log |
 | --- | --- | --- | --- |
+| **Must pass** | | | |
 | Reaper (Windows, Mac, Linux) | ✓ | ✓ | ✓ |
 | Live 12 (Windows, Mac) | | ✓ | ✓ |
+| Logic (Mac, AU) | | ✓ | ✓ |
+| **If possible** | | | |
 | Bitwig (Windows, Mac) | | ✓ | ✓ |
-| Logic, Cubase | | if available | if available |
+| Samplitude (Windows) | try | ✓ | ✓, and note expression |
+| FL Studio (Windows, Mac) | | ✓ | ✓, and block sizes |
+| Cubase | | if available | if available |
+
+Logic loads only Audio Units, so the spike is built as AU as well as VST3.
+
+The log must show VST3 note expression events too. JUCE drops them silently, so the spike needs a small patch to see them.
 
 Go.dot is not in the table: reading its code already answered the question.
 
-**Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Bitwig. The result settles mono buses or stereo pairs. **[ears]** for the routing inside Live and Bitwig.
+**Gate:** every tone arrives alone, on its own channel, in the right order, in Reaper, Live and Logic. The result settles mono buses or stereo pairs. If Logic is not available yet, the work goes on and this gate stays half open until it is; it must close before 1.6. The other DAWs' results are written down either way. **[ears]** for the routing inside each DAW.
 
 ### 1.3 Coordinator · M
 
@@ -198,6 +232,7 @@ The copies stay in step with the master, without the player noticing.
 - Full state copy on preset load, triggered by what 1.1 found, through the detach rule.
 - After a copy, each instance gets the current pedal, bend and controllers again.
 - The hosted latency is reported to the DAW and follows changes.
+- Optional, if 1.2 shows Samplitude or another DAW needs it: receive VST3 note expression and turn it into the same per-note control as MPE. It is a patch to JUCE's VST3 wrapper, kept in the repository as Go.dot keeps its own. It can also come after the release.
 - 16 copies. If the CPU is too high, in this order: stay at 8, skip silent copies, then spread over cores.
 
 **Gate:** an automated test where the test synth hides an edit, and “Sync all” brings it to every copy. By hand, turning a knob while holding a chord changes every note, and a preset change does not click. **[ears]**
@@ -209,12 +244,24 @@ What was saved comes back, everywhere.
 - A versioned state: which engine, the synth's identity, one copy of its state, and all settings. Wide and Multi-out read each other's.
 - A missing synth keeps its saved state byte for byte, and the interface names it.
 - Reopening a session loads the synth before the first block is rendered whenever the host allows it, so a bounce never starts silent.
-- The Multi-out version, in the form 1.2 chose. AU on macOS.
-- Automatable layout, options, seed and “reseed”. The same controls can be mapped to MIDI, which is how Go.dot recalls them for now.
+- The Multi-out version, in the form 1.2 chose, as VST3 and AU.
+- Automatable layout, options, seed and “reseed”.
 
-**Gate:** save and reopen in Reaper, Live and Bitwig on Windows and Mac gives the same sound and the same shuffle. Saving without the synth installed, then reinstalling it, loses nothing. `pluginval` and `auval` pass.
+**Gate:** save and reopen in Reaper and Live on Windows and Mac, and in Logic, gives the same sound and the same shuffle. Saving without the synth installed, then reinstalling it, loses nothing. `pluginval` and `auval` pass.
 
-### 1.7 Interface · S
+### 1.7 Remote control · S
+
+Go.dot, or anything that speaks OSC, drives Euryale's settings. Needs Q8.
+
+- An OSCQuery server describing the controls listed in [Control](#control-osc-adm-osc-and-oscquery), with their types and ranges, and announced on the network. Plain OSC on the same addresses works without discovery.
+- Several instances in one session each get a name and a port of their own.
+- Off by default, and a taken port never stops the plugin from loading.
+- Messages reach the plugin as parameter changes, off the audio thread. Notes stay on MIDI.
+- Test runs keep discovery off: `pluginval` once flooded a network with the OSCQuery plugin's announcements.
+
+**Gate:** Go.dot finds Euryale on the network, and a cue recalls a layout and a seed, then reseeds, with no typed address. The same works from a plain OSC sender.
+
+### 1.8 Interface · S
 
 The PRD's single screen: synth name and Edit, the row of slots with note and level, layout and options, CPU, and a test tone per slot.
 
@@ -223,11 +270,12 @@ The PRD's single screen: synth name and Edit, the row of slots with note and lev
 
 **Gate:** the author patches 16 channels into WFS-DIY using the test tones alone, then plays, without reading a manual. **[ears]**
 
-### 1.8 Acceptance and release · M
+### 1.9 Acceptance and release · M
 
 - The PRD's acceptance list, with the changes agreed under Q2 and Q7.
 - One hour of Equator2, 8 slots, 48 kHz / 128 samples, with no dropout. The same on Linux with Surge XT.
 - 16 channels into 16 WFS-DIY inputs, and the same into XOA if it is far enough along.
+- The DAW table of 1.2 run again on the finished plugin, and published as “tested in”.
 - Installers for three platforms from the existing scripts, a short user guide, and the list of tested synths.
 
 **Gate:** a tagged release that the author has used on real material. **[ears]**
@@ -243,7 +291,7 @@ Each seam costs little now and has a test, so it cannot quietly close.
 | Later need | What phase 1 does | Test |
 | --- | --- | --- |
 | **Phase 2: any free slot, position sent separately** | Layouts return a place. A small resolver turns it into a slot; in phase 1, place *n* is slot *n*. Phase 2 adds a second resolver | Layouts run with more places than slots |
-| **Phase 2: positions over OSC** | Every placement is published as an event: note, slot, place, time. Phase 1 feeds only the interface and the tests from it | A listener rebuilds the slot list from events alone |
+| **Phase 2: positions over ADM-OSC and OSC** | Every placement is published as an event: note, slot, place, time. Phase 1 feeds only the interface and the tests from it | A listener rebuilds the slot list from events alone |
 | **Phase 2: lookahead** | Every decision carries a sample time, separate from the time the engine plays it. Phase 1 uses a delay of zero | The coordinator runs with a 50 ms delay |
 | **Phase 2: next position parked early** | Sequence, shuffle and random can say what comes next without consuming it | Peek, then draw, gives the same place |
 | **Phase 2: gestures** | Bend, slide and pressure stay attached to the note in the coordinator, before they reach the synth | Covered by the MPE tests |
@@ -252,7 +300,9 @@ Each seam costs little now and has a test, so it cannot quietly close.
 
 The spatial controls then arrive as a panel beside the layout, plus one sender listening to placement events. The built-in synth arrives as a second engine in the same list as the hosted VST3s. That makes Euryale self-sufficient while it stays a host.
 
-Phase 2 gets its own plan after 1.4 has been played, since that is when we learn what moving a note should feel like. OSC and discovery code can then come from OSCQuery-Automation-plugin, under the same licence.
+For positions, the sender keeps one internal form, x, y, z from -1 to 1, which is also ADM-OSC's Cartesian range. ADM-OSC then needs only a first object number; WFS-DIY's own addresses need the PRD's stage area in metres. Each slot is one object, so several instances of Euryale take different ranges of objects.
+
+Phase 2 gets its own plan after 1.4 has been played, since that is when we learn what moving a note should feel like. The network library will already be in place from 1.7.
 
 ## Risks to watch
 
@@ -260,11 +310,22 @@ Phase 2 gets its own plan after 1.4 has been played, since that is when we learn
 | --- | --- | --- |
 | 16 copies freeze the DAW while loading | 1.1 | Load copies one by one with progress shown, and play on those that are ready |
 | A preset change is invisible to the host | 1.1 | Copy after a burst of parameter changes, and keep “Sync all” |
-| A DAW sends MPE only as note expression | 1.2 | Document it, or handle note expression in the VST3 wrapper later |
+| A DAW sends per-note control only as note expression. Likely in Samplitude; Live is documented to use MIDI channels | 1.2 | Document it, then receive it in the VST3 wrapper when time allows |
+| Logic is only tested late, and wants another bus layout | 1.2, 1.6 | Get access before 1.6. The two Multi-out variants stay buildable until then |
 | Live will not route mono buses | 1.2 | Stereo pairs, with left and right as two slots |
 | A hosted synth crashes and takes the DAW with it | 1.4 on | Accepted in phase 1. Go.dot hosts plugins in separate processes, a model to look at later |
 | Echoes with gaps longer than 200 ms free a slot too early | 1.4 | Adjustable time and threshold, or the fixed-time mode |
 
 ## Not in phase 1
 
-OSC, positions, gestures, the touch layout, the built-in synth, CLAP, AAX, AUv3, hosting AU or CLAP synths, multitimbral synths, 32 slots, and changes inside Go.dot, WFS-DIY or XOA.
+Sending positions (ADM-OSC or OSC), gestures, the touch layout, the built-in synth, CLAP, AUv3, AAX (not planned at all), hosting AU or CLAP synths, multitimbral synths, 32 slots, and changes inside Go.dot, WFS-DIY or XOA.
+
+## Sources
+
+Read on 2026-12-25. The DAW pages say what the makers document; stage 1.2 says what happens.
+
+- [ADM-OSC quick reference, v1.0](https://immersive-audio-live.github.io/ADM-OSC/adm-osc-quick-reference.md)
+- [Ableton: supporting MPE with plugins in Live](https://ableton.github.io/plugins/mpe-support-plugins)
+- [Samplitude Suite 2025: routing of software instruments](https://cdn.borisfx.com/borisfx/Documentation/samplitude-suite-2025/en/Content/Routing%20von%20Softwareinstrumenten.htm)
+- [Samplitude Suite 2025: VST3 note expressions](https://cdn.borisfx.com/borisfx/Documentation/samplitude-suite-2025/en/Content/VST3%20Note%20Expressions.htm) (read as a search extract only)
+- [FL Studio manual: plugin wrapper](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/plugins/wrapper.htm)
