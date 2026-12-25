@@ -173,6 +173,13 @@ A repository that builds an empty plugin on three platforms, as VST3 and, on mac
 
 **Gate:** CI is green on Windows, macOS and Linux, with `pluginval` passing on the empty plugin, and `auval` on macOS.
 
+**Passed, 2026-12-25**, at `f7a9fb6`. The tests and `pluginval` (strictness 5) pass on the three platforms, and `auval` passes for both Audio Units.
+
+- The coordinator library starts with the random generator, because its results must match on every platform from the first saved session on.
+- `auval` runs in CI, or from a terminal on the Mac itself. Over ssh it does not see user components.
+- `auval` notes that the Wide version gives its 16 channels no speaker layout. That is intended: they are slots, not speakers. Stage 1.2 shows what Logic, Live and Reaper make of it.
+- The 16 mono buses of Multi-out are provisional until 1.2.
+
 ### 1.1 Cloning spike · M
 
 The first unknown: can a synth be copied cleanly, and what does it cost?
