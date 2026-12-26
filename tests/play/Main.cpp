@@ -15,7 +15,7 @@
 */
 
 /*  euryale_play <synth.vst3> [--slots N] [--notes 48,52,55,60] [--write file.wav] [--save state]
-                 [--picture file.png] [--exact]
+                 [--picture file.png] [--exact] [--minutes N]
 
     A host without a DAW, for the whole plugin with a real synth: scans the file through the
     scanner, loads it, and from a thread of its own plays the notes one after the other in real
@@ -26,9 +26,13 @@
 
     --save writes the plugin's state, as a session would hold it; --picture its window, during
     the chord.
+    --minutes plays at random for that long instead, in blocks of 128 at a sound card's pace, and
+    counts the blocks that would have been dropouts.
     --exact also checks each channel's place and pitch: for the test synth, which plays what it is told. */
 
 #include <plugin/PluginProcessor.h>
+
+#include <engine/Memory.h>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -140,6 +144,76 @@ namespace
         return faults;
     }
 
+    /** What an hour of playing comes to. */
+    struct Endurance
+    {
+        std::atomic<int> blocks { 0 }, late { 0 }, notes { 0 }, longest { 0 };     // the longest in microseconds
+        std::atomic<bool> stuck { false }, over { false };
+    };
+
+    /*  Plays at random, chords and overlaps with the pedal now and then, in blocks of 128 at the
+        pace of a sound card, and counts the blocks that took longer than they last: each would
+        have been a dropout. At the end everything is let go and must fall silent. */
+    void endure (euryale::PluginProcessor& plugin, int minutes, Endurance& result, const std::atomic<bool>& closing)
+    {
+        constexpr int samples = 128;
+        const auto lasts = samples / rate;
+        juce::AudioBuffer<float> audio (16, samples);
+        juce::Random random { 2026 };
+        std::vector<int> held;
+        const auto start = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+        const auto total = static_cast<int> (minutes * 60 / lasts);
+
+        for (int b = 0; b < total && ! closing; ++b)
+        {
+            juce::MidiBuffer midi;
+
+            if (random.nextInt (90) == 0 && held.size() < 12)
+            {
+                held.push_back (36 + random.nextInt (49));
+                midi.addEvent (juce::MidiMessage::noteOn (1, held.back(), 0.3f + 0.6f * random.nextFloat()), random.nextInt (samples));
+                ++result.notes;
+            }
+
+            if (! held.empty() && random.nextInt (100) == 0)
+            {
+                const auto which = random.nextInt (static_cast<int> (held.size()));
+                midi.addEvent (juce::MidiMessage::noteOff (1, held[static_cast<std::size_t> (which)]), random.nextInt (samples));
+                held.erase (held.begin() + which);
+            }
+
+            if (random.nextInt (3000) == 0) midi.addEvent (juce::MidiMessage::controllerEvent (1, 64, random.nextBool() ? 127 : 0), 0);
+            if (random.nextInt (400) == 0)  midi.addEvent (juce::MidiMessage::controllerEvent (1, 1, random.nextInt (128)), 0);
+
+            const auto began = juce::Time::getHighResolutionTicks();
+            plugin.processBlock (audio, midi);
+            const auto took = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - began);
+            ++result.blocks;
+            if (took > lasts) ++result.late;
+            result.longest = std::max (result.longest.load(), static_cast<int> (took * 1.0e6));
+
+            // No faster than the sound would play.
+            while (juce::Time::getMillisecondCounterHiRes() / 1000.0 < start + b * lasts)
+                juce::Thread::sleep (1);
+        }
+
+        juce::MidiBuffer letGo;
+        letGo.addEvent (juce::MidiMessage::controllerEvent (1, 64, 0), 0);
+        for (const auto note : held) letGo.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+        plugin.processBlock (audio, letGo);
+
+        for (int b = 0; b < static_cast<int> (30.0 / lasts) && ! closing; ++b)
+        {
+            juce::MidiBuffer none;
+            plugin.processBlock (audio, none);
+        }
+
+        for (int slot = 0; slot < 16; ++slot)
+            if (plugin.pitchIn (slot) >= 0) result.stuck = true;
+
+        result.over = true;
+    }
+
     void write (const juce::File& file, const juce::AudioBuffer<float>& audio)
     {
         file.deleteFile();
@@ -154,13 +228,17 @@ namespace
 /*  The whole session: a small sequence of steps, each waiting for something, on a timer. */
 struct Session final : private juce::Timer
 {
-    Session (juce::File synthFile, int slotsWanted, std::vector<int> notesToPlay, juce::File output, bool isExact, juce::File stateFile, juce::File pictureFile)
-        : plugin (euryale::Variant::wide), file (std::move (synthFile)), slots (slotsWanted), notes (std::move (notesToPlay)), wav (std::move (output)), exact (isExact), saved (std::move (stateFile)), picture (std::move (pictureFile)),
+    Session (juce::File synthFile, int slotsWanted, std::vector<int> notesToPlay, juce::File output, bool isExact, juce::File stateFile, juce::File pictureFile, int minutesToPlay)
+        : plugin (euryale::Variant::wide), file (std::move (synthFile)), slots (slotsWanted), notes (std::move (notesToPlay)), wav (std::move (output)), exact (isExact), saved (std::move (stateFile)), picture (std::move (pictureFile)), minutes (minutesToPlay),
           list (temporary.getFile(), euryale::SynthList::defaultScanner())
     {
-        plugin.prepareToPlay (rate, block);
+        plugin.prepareToPlay (rate, minutes > 0 ? 128 : block);
         plugin.setSlotCount (slots);
-        host = std::thread ([this] { runHost(); });
+        host = std::thread ([this]
+        {
+            if (minutes > 0) juce::Process::setPriority (juce::Process::HighPriority);     // as a DAW's audio has
+            runHost();
+        });
 
         list.inspect (file, [this] (std::optional<juce::PluginDescription> synth, const juce::String& problem)
         {
@@ -182,7 +260,7 @@ struct Session final : private juce::Timer
 private:
     void timerCallback() override
     {
-        if (juce::Time::getMillisecondCounter() - started > 75000) { std::cout << "TOO LONG, at step " << step << ": " << plugin.rack().status() << std::endl; finish (1); return; }
+        if (step != 8 && juce::Time::getMillisecondCounter() - started > 75000) { std::cout << "TOO LONG, at step " << step << ": " << plugin.rack().status() << std::endl; finish (1); return; }
 
         if (step == 1 && ! plugin.rack().isBusy())
         {
@@ -194,6 +272,15 @@ private:
         else if (step == 2 && juce::Time::getMillisecondCounter() - began > 2500)      // a preset may still be loading behind
         {
             if (picture != juce::File()) editor.reset (plugin.createEditorAndMakeActive());
+            if (minutes > 0)
+            {
+                std::cout << "playing for " << minutes << " minutes, " << juce::roundToInt (euryale::processMemoryMB()) << " MB" << std::endl;
+                toEndure = true;
+                began = juce::Time::getMillisecondCounter();
+                step = 8;
+                return;
+            }
+
             toPlay = true;
             step = 3;
         }
@@ -268,6 +355,19 @@ private:
 
             step = 7;
         }
+        else if (step == 8 && (endurance.over || juce::Time::getMillisecondCounter() - began > 600000))
+        {
+            began = juce::Time::getMillisecondCounter();
+            std::cout << juce::Time::getCurrentTime().toString (false, true) << "  " << endurance.notes << " notes, " << endurance.blocks << " blocks, " << endurance.late
+                      << " late, the longest " << juce::String (endurance.longest / 1000.0, 2) << " ms of 2.67, " << juce::roundToInt (euryale::processMemoryMB()) << " MB" << std::endl;
+
+            if (endurance.over)
+            {
+                std::cout << (endurance.stuck ? "a note never ended   <-- WRONG" : "every note ended") << std::endl;
+                std::cout << (endurance.stuck || endurance.late > 0 ? "FAIL" : "PASS") << std::endl;
+                finish (endurance.stuck || endurance.late > 0 ? 1 : 0);
+            }
+        }
         else if (step == 7)
         {
             std::cout << "slowest block " << juce::String (slowest.load(), 2) << " ms of " << juce::String (1000.0 * block / rate, 2) << std::endl;
@@ -300,6 +400,13 @@ private:
 
         while (! closing)
         {
+            if (toEndure)
+            {
+                endure (plugin, minutes, endurance, closing);
+                toEndure = false;
+                continue;
+            }
+
             if (toPlay)
             {
                 taken = play (plugin, notes, slowest, placed);
@@ -321,10 +428,12 @@ private:
     const juce::File wav;
     const bool exact;
     const juce::File saved, picture;
+    const int minutes;
     euryale::SynthList list;
 
     std::thread host;
-    std::atomic<bool> closing { false }, toPlay { false };
+    std::atomic<bool> closing { false }, toPlay { false }, toEndure { false };
+    Endurance endurance;
     std::atomic<double> slowest { 0.0 };
     juce::AudioBuffer<float> taken;
     std::array<int, 16> placed {};
@@ -341,7 +450,7 @@ int main (int argc, char** argv)
 {
     const juce::ScopedJuceInitialiser_GUI juce;
     juce::File synth, wav, save, picture;
-    int slots = 8;
+    int slots = 8, minutes = 0;
     bool exact = false;
     std::vector<int> notes { 48, 52, 55, 60, 64 };
     const auto here = juce::File::getCurrentWorkingDirectory();
@@ -353,6 +462,7 @@ int main (int argc, char** argv)
         if (argument == "--slots")      { slots = juce::jlimit (1, 16, next.getIntValue()); ++i; }
         else if (argument == "--write") { wav = here.getChildFile (next); ++i; }
         else if (argument == "--save") { save = here.getChildFile (next); ++i; }
+        else if (argument == "--minutes") { minutes = next.getIntValue(); ++i; }
         else if (argument == "--picture") { picture = here.getChildFile (next); ++i; }
         else if (argument == "--exact") exact = true;
         else if (argument == "--notes") { notes.clear(); for (const auto& n : juce::StringArray::fromTokens (next, ",", "")) notes.push_back (n.getIntValue()); ++i; }
@@ -361,11 +471,11 @@ int main (int argc, char** argv)
 
     if (synth == juce::File())
     {
-        std::cout << "usage: euryale_play <synth.vst3> [--slots N] [--notes 48,52,...] [--write file.wav] [--save state] [--picture file.png] [--exact]" << std::endl;
+        std::cout << "usage: euryale_play <synth.vst3> [--slots N] [--notes 48,52,...] [--write file.wav] [--save state] [--picture file.png] [--exact] [--minutes N]" << std::endl;
         return 2;
     }
 
-    Session session (synth, slots, notes, wav, exact, save, picture);
+    Session session (synth, slots, notes, wav, exact, save, picture, minutes);
 
     // A moment at a time: on macOS the endless loop returns at once in a console program.
     while (! session.finished)

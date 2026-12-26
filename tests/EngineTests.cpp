@@ -429,6 +429,40 @@ TEST_CASE ("following: a latency that changes is told to the host")
     CHECK (host.plugin.getLatencySamples() == 256);
 }
 
+TEST_CASE ("rack: a synth that runs the message loop while it loads upsets nothing")
+{
+    // Each load ticks the rack from inside, as the timer would, and once another synth is chosen
+    // there: the second one, transposed by its state, must be in every slot.
+    static SynthRack* rack;
+    static int made;
+    rack = nullptr;
+    made = 0;
+
+    Host host { Variant::wide, [] (const juce::PluginDescription& description, double, int, juce::String&) -> std::unique_ptr<juce::AudioProcessor>
+    {
+        ++made;
+        if (rack != nullptr)
+        {
+            for (int i = 0; i < 5; ++i) rack->tick();
+            if (made == 3) { auto other = testSynth(); other.description.name = "Other"; rack->load (std::move (other)); }
+        }
+
+        auto synth = std::make_unique<TestSynth>();
+        if (description.name == "Other") synth->setTranspose (5);
+        return synth;
+    } };
+
+    rack = &host.plugin.rack();
+    host.load();
+    CHECK (made == 3 + 8);
+    CHECK (host.plugin.rack().name() == "Other");
+
+    std::vector<juce::MidiMessage> notes;
+    for (int i = 0; i < 8; ++i) notes.push_back (on (48 + 3 * i));
+    host.run (0.3, notes);
+    for (int slot = 0; slot < 8; ++slot) CHECK (host.plays (slot, 48 + 3 * slot + 5));
+}
+
 TEST_CASE ("rack: with the host stopped, the work is done all the same")
 {
     Host host;

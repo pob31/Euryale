@@ -100,6 +100,7 @@ namespace euryale
     void SynthRack::load (Synth synth)
     {
         JUCE_ASSERT_MESSAGE_THREAD
+        ++loads;
         given = synth.state;
         wanted = std::move (synth);
         perCopy = 0.0;
@@ -137,6 +138,7 @@ namespace euryale
     void SynthRack::unload()
     {
         JUCE_ASSERT_MESSAGE_THREAD
+        ++loads;
         wanted.reset();
         given.reset();
         error.clear();
@@ -381,7 +383,12 @@ namespace euryale
     {
         juce::String problem;
         const auto before = processMemoryMB();
-        auto synth = make (wanted->description, engine.sampleRate(), engine.maximumBlock(), problem);
+        const auto number = loads;
+        const auto description = wanted->description;
+        auto synth = make (description, engine.sampleRate(), engine.maximumBlock(), problem);
+
+        if (number != loads)
+            return;         // another was chosen while this one loaded: its own jobs are waiting
 
         if (synth == nullptr)
         {
@@ -445,6 +452,11 @@ namespace euryale
     void SynthRack::tick()
     {
         const juce::ScopedLock lock (preparing);
+
+        if (ticking)
+            return;
+
+        const juce::ScopedValueSetter<bool> inside (ticking, true);
         const auto now = juce::Time::getMillisecondCounter();
 
         if (const auto seen = engine.blocksSeen(); seen != lastBlocks || lastBlockTime == 0)

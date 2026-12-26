@@ -179,6 +179,12 @@ namespace euryale
         std::atomic<bool> busy { false };           // isBusy(), for other threads
         std::atomic<int> toPrepare { 0 };           // prepare() calls the message thread has yet to finish
 
+        /*  A synth may run the message loop while it loads, for a licence's window say, and the
+            timer with it: tick() must not begin again inside itself. And whoever chooses another
+            synth meanwhile must not find the first one in a slot. */
+        bool ticking = false;
+        int loads = 0;
+
         std::uint32_t lastBlocks = 0;
         juce::uint32 lastBlockTime = 0;
 
