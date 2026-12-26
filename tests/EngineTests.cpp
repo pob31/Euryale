@@ -275,6 +275,139 @@ TEST_CASE ("sync: a copy that was away learns the pedal and the controllers")
     CHECK (host.plugin.pitchIn (1) == 60);
 }
 
+namespace
+{
+    /** The third harmonic, which Brightness brings, against the fundamental. */
+    double brightnessOf (const Host& host, int channel, double pitch)
+    {
+        return host.amount (channel, pitch + 12.0 * std::log2 (3.0)) / host.amount (channel, pitch);
+    }
+
+    void wait (Host& host, int ms) { for (int i = 0; i < ms / 10; ++i) { host.run (0.01); juce::Thread::sleep (10); } }
+}
+
+TEST_CASE ("following: a knob turned by hand changes every note that sounds")
+{
+    Host host;
+    host.load();
+    host.plugin.rack().setEditing (true);
+    host.run (0.3, { on (48), on (52), on (55) });
+    CHECK (brightnessOf (host, 1, 52) == doctest::Approx (0.3).epsilon (0.05));
+
+    host.master().turnBrightness (0.9f);
+    host.run (0.05);
+    host.run (0.3);
+    for (const auto& [channel, pitch] : { std::pair { 0, 48 }, { 1, 52 }, { 2, 55 } })
+    {
+        CHECK (brightnessOf (host, channel, pitch) == doctest::Approx (0.9).epsilon (0.05));
+        CHECK (host.plugin.pitchIn (channel) == pitch);
+    }
+    CHECK_FALSE (host.plugin.rack().isBusy());          // no copying for that
+}
+
+TEST_CASE ("following: what MIDI does to one copy's parameters stays there")
+{
+    Host host;
+    host.load();
+    host.plugin.rack().setEditing (true);
+    host.run (0.1, { on (48), on (52) });
+
+    // From the audio thread, to the master alone, as its own note's slide would.
+    std::thread ([&host]
+    {
+        juce::AudioBuffer<float> audio (2, block);
+        juce::MidiBuffer midi { juce::MidiMessage::controllerEvent (1, 118, 127) };
+        host.master().processBlock (audio, midi);
+    }).join();
+
+    host.run (0.3);
+    CHECK (brightnessOf (host, 0, 48) == doctest::Approx (1.0).epsilon (0.05));
+    CHECK (brightnessOf (host, 1, 52) == doctest::Approx (0.3).epsilon (0.05));
+}
+
+TEST_CASE ("following: a preset is copied whole, once the synth is quiet")
+{
+    Host host;
+    host.load();
+    host.plugin.rack().setEditing (true);
+    host.master().loadPreset (5);
+    host.run (0.05);
+    CHECK_FALSE (host.plugin.rack().isBusy());          // it may have more to say
+    host.master().turnBrightness (0.6f);
+
+    wait (host, 700);
+    host.untilReady();
+    host.run (0.3, { on (48), on (52), on (55) });
+    CHECK (host.plays (1, 57));
+    CHECK (host.plays (2, 60));
+    CHECK (brightnessOf (host, 2, 60) == doctest::Approx (0.6).epsilon (0.05));
+}
+
+TEST_CASE ("following: a preset chosen just before the window closes still reaches them")
+{
+    Host host;
+    host.load();
+    host.plugin.rack().setEditing (true);
+    host.master().loadPreset (5);
+    host.plugin.rack().setEditing (false);
+    wait (host, 700);
+    host.untilReady();
+    host.run (0.3, { on (48), on (52) });
+    CHECK (host.plays (1, 57));
+
+    // And then it is closed for good.
+    host.master().loadPreset (0);
+    wait (host, 700);
+    CHECK_FALSE (host.plugin.rack().isBusy());
+}
+
+TEST_CASE ("following: a knob turned while the copies are away reaches them when they are back")
+{
+    Host host;
+    host.load();
+    host.plugin.rack().setEditing (true);
+    host.plugin.rack().syncAll();
+    host.run (0.02);
+    CHECK (host.plugin.rack().isBusy());
+    host.master().turnBrightness (0.8f);
+    host.untilReady();
+    host.run (0.3, { on (48), on (52) });
+    CHECK (brightnessOf (host, 1, 52) == doctest::Approx (0.8).epsilon (0.05));
+}
+
+TEST_CASE ("following: only with the window open, and a synth's other news is said, not acted on")
+{
+    Host host;
+    host.load();
+    host.master().loadPreset (5);
+    host.master().turnBrightness (0.9f);
+    wait (host, 700);
+    CHECK_FALSE (host.plugin.rack().isBusy());
+    host.run (0.3, { on (48), on (52) });
+    CHECK (host.plays (1, 52));
+
+    host.plugin.rack().setEditing (true);
+    host.master().sayOtherState();
+    wait (host, 700);
+    CHECK (host.plugin.pitchIn (1) == 52);              // the notes play on
+    CHECK (host.plugin.rack().hasUntoldEdit());
+    CHECK (host.plugin.rack().status().contains ("Sync all"));
+
+    host.plugin.rack().syncAll();
+    host.untilReady();
+    CHECK_FALSE (host.plugin.rack().hasUntoldEdit());
+}
+
+TEST_CASE ("following: a latency that changes is told to the host")
+{
+    Host host;
+    host.load();
+    CHECK (host.plugin.getLatencySamples() == 0);
+    host.master().setLatencySamples (256);
+    host.run (0.05);
+    CHECK (host.plugin.getLatencySamples() == 256);
+}
+
 TEST_CASE ("rack: with the host stopped, the work is done all the same")
 {
     Host host;
@@ -549,12 +682,15 @@ TEST_CASE ("threads: no copy is ever touched while it plays")
 
     while (juce::Time::getMillisecondCounter() < end)
     {
-        switch (random.nextInt (12))
+        switch (random.nextInt (14))
         {
             case 0: host.plugin.rack().syncAll(); break;
             case 1: host.plugin.setSlotCount (1 + random.nextInt (16)); break;
             case 2: host.plugin.rack().load (testSynth()); break;
             case 3: { juce::MemoryBlock saved; host.plugin.getStateInformation (saved); break; }
+            case 5: if (host.plugin.rack().master() != nullptr) host.master().loadPreset (random.nextInt (5)); break;
+            case 6: if (host.plugin.rack().master() != nullptr) host.master().turnBrightness (random.nextFloat()); break;
+            case 7: host.plugin.rack().setEditing (random.nextInt (4) != 0); break;
             case 4: if (random.nextInt (4) == 0) host.plugin.rack().unload(); break;
             default: for (int i = 0; i < 10; ++i) { host.plugin.rack().tick(); juce::Thread::sleep (2); } break;
         }

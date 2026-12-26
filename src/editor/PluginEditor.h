@@ -54,6 +54,7 @@ namespace euryale
         void chooseSynth();
         void openFile();
         void showSynthWindow();
+        void closeSynthWindow();
         void updateWords();
         void addOption (const char* identifier, std::vector<int> layouts, bool general);
 

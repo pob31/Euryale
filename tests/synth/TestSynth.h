@@ -25,6 +25,8 @@
       tail       a linear release of `tail` milliseconds, then exact silence
       latency    `latency` samples, reported and applied
       state      every parameter, and a transpose THAT IS NO PARAMETER
+      CC 118     turns Brightness and tells the host, from the audio thread, as synths do that map
+                 MIDI to their parameters
       CC 119     sets that transpose, in semitones above 64: an edit the parameters hide.
                  `announce` chooses whether the host is told that something changed
       MPE        bend is per channel, forty-eight semitones on channels 2 to 16 and two on
@@ -73,6 +75,19 @@ namespace euryaletest
         /** The edit the parameters hide, for tests that hold the synth in their hands. */
         void setTranspose (int semitones) noexcept      { transpose = semitones; }
         int getTranspose() const noexcept               { return transpose.load(); }
+
+        /** A knob turned in its window. */
+        void turnBrightness (float value)               { brightness.setValueNotifyingHost (value); }
+        void turnLatency (int samples)                  { latency.setValueNotifyingHost (latency.convertTo0to1 (static_cast<float> (samples))); }
+
+        /** A preset loaded in its window: no parameter tells of it, as with Surge XT. */
+        void loadPreset (int semitones)
+        {
+            transpose = semitones;
+            updateHostDisplay (ChangeDetails().withProgramChanged (true).withParameterInfoChanged (true));
+        }
+
+        void sayOtherState()                            { updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true)); }
         const std::vector<juce::MidiMessage>& heard() const noexcept { return messages; }
         void listen()                                   { messages.reserve (4096); listening = true; }
 
@@ -222,6 +237,10 @@ namespace euryaletest
             {
                 for (auto& voice : voices)
                     voice.held = false;
+            }
+            else if (message.isControllerOfType (118))
+            {
+                brightness.setValueNotifyingHost (static_cast<float> (message.getControllerValue()) / 127.0f);
             }
             else if (message.isControllerOfType (119))
             {

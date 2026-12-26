@@ -28,7 +28,7 @@ The message thread never touches an instance the audio thread may be running. Ea
 
 `live → fading out → detached → fading in → live`
 
-Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. While it has the copy it also runs it, unheard, until it has taken its state and is quiet: some synths take a state only while processing, and the host may not be calling. When the host has stopped calling there is no one to announce *detached*, so that case has its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
+Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. While it has the copy it also runs it, unheard, until it has taken its state and is quiet: some synths take a state only while processing, and the host may not be calling. When the host has stopped calling there is no one to announce *detached*, so that case has its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path. Parameter values are the one exception: they are set while a copy plays, as any host does.
 
 ## Working here
 

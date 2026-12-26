@@ -131,17 +131,17 @@ namespace euryale
         ++waiting;
         ++asked;
 
-        pool.addJob ([safe = juce::WeakReference<SynthList> (this), plugin, scanner = scannerProgram, done = std::move (done)]
+        pool.addJob ([safe = juce::WeakReference<SynthList> (this), plugin, scanner = scannerProgram, then = std::move (done)]
         {
             const auto finding = lookNow (plugin, scanner);
 
-            juce::MessageManager::callAsync ([safe, finding, done]
+            juce::MessageManager::callAsync ([safe, finding, then]
             {
                 if (safe == nullptr)
                     return;
 
                 if (--safe->waiting == 0) safe->asked = 0;
-                done (finding);
+                then (finding);
                 safe->sendChangeMessage();
             });
         });
@@ -185,7 +185,7 @@ namespace euryale
 
     void SynthList::inspect (const juce::File& plugin, std::function<void (std::optional<juce::PluginDescription>, juce::String)> done)
     {
-        look (plugin, [this, done = std::move (done)] (const Finding& finding)
+        look (plugin, [this, then = std::move (done)] (const Finding& finding)
         {
             add (finding);
             save();
@@ -193,11 +193,11 @@ namespace euryale
             for (const auto& type : finding.types)
                 if (type.isInstrument && ! isEuryale (type))
                 {
-                    done (type, {});
+                    then (type, {});
                     return;
                 }
 
-            done ({}, finding.plugin.getFileName() + ": " + (finding.problem.isNotEmpty() ? finding.problem : juce::String ("it is not a synth")));
+            then ({}, finding.plugin.getFileName() + ": " + (finding.problem.isNotEmpty() ? finding.problem : juce::String ("it is not a synth")));
         });
 
         sendChangeMessage();

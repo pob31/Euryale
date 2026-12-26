@@ -19,8 +19,10 @@
 
     A host without a DAW, for the whole plugin with a real synth: scans the file through the
     scanner, loads it, and from a thread of its own plays the notes one after the other in real
-    time, holds them, copies the master's state to all ("Sync all"), and plays them again. Says
-    what arrived on each channel, and fails when a note is missing or is where it should not be.
+    time, holds them, copies the master's state to all ("Sync all"), and plays them again; then
+    once more, turning the master's volume down during the chord, which every copy must follow.
+    Says what arrived on each channel, and fails when a note is missing, is where it should not
+    be, or did not follow.
 
     --save writes the plugin's state, as a session would hold it; --picture its window, during
     the chord.
@@ -43,6 +45,9 @@ namespace
     constexpr double rate = 48000.0;
     constexpr int block = 256;
 
+    /** How long the chord is held after its last note, in quarters of a second. */
+    constexpr int holdQuarters = 9;
+
     juce::String decibels (float gain) { return gain < 1.0e-5f ? juce::String ("-") : juce::String (juce::Decibels::gainToDecibels (gain), 1); }
 
     double amount (const float* samples, int count, double frequency)
@@ -62,7 +67,7 @@ namespace
     {
         const auto quarter = static_cast<int> (rate / 4) / block;
         const auto count = static_cast<int> (notes.size());
-        const auto held = (count + 4) * quarter, total = held + 8 * quarter;
+        const auto held = (count + holdQuarters) * quarter, total = held + 8 * quarter;
         juce::AudioBuffer<float> all (16, total * block), audio (16, block);
 
         for (int b = 0; b < total; ++b)
@@ -104,8 +109,8 @@ namespace
             const auto peak = audio.getMagnitude (channel, from, length);
             const auto rms = audio.getRMSLevel (channel, from, length);
             auto good = note >= 0 ? peak > 1.0e-3f : peak < 1.0e-3f;
-            if (exact) good = good && note == expected && (note >= 0 || peak == 0.0f);
-            if (channel >= slots) good = good && peak == 0.0f;
+            if (exact) good = good && note == expected && (note >= 0 || peak <= 0.0f);
+            if (channel >= slots) good = good && peak <= 0.0f;
             juce::String heard;
 
             if (note >= 0)
@@ -219,6 +224,45 @@ private:
         {
             std::cout << "after Sync all:" << std::endl;
             faults += check (taken, notes, placed, static_cast<int> (notes.size()) % slots, slots, exact);
+
+            if (volume = findVolume(); volume != nullptr)
+            {
+                plugin.rack().setEditing (true);
+                began = juce::Time::getMillisecondCounter();
+                toPlay = true;
+                step = 6;
+                return;
+            }
+
+            std::cout << "no volume parameter found: following not tried" << std::endl;
+            step = 7;
+        }
+        else if (step == 6 && ! turned && juce::Time::getMillisecondCounter() - began > static_cast<juce::uint32> (250 * notes.size() + 500))
+        {
+            // By hand, as far as the synth can tell, and while the chord is held.
+            std::cout << "turning \"" << volume->getName (40) << "\" down from " << volume->getCurrentValueAsText();
+            volume->setValueNotifyingHost (0.0f);       // all the way: some presets swell by themselves
+            std::cout << " to " << volume->getCurrentValueAsText() << std::endl;
+            turned = true;
+        }
+        else if (step == 6 && ! toPlay)
+        {
+            const auto quarter = static_cast<int> (rate / 4);
+            const auto before = static_cast<int> (notes.size()) * quarter + quarter / 2, after = before + (holdQuarters - 2) * quarter;     // reverbs have died away
+
+            for (int slot = 0; slot < 16; ++slot)
+                if (placed[static_cast<std::size_t> (slot)] >= 0 && taken.getRMSLevel (slot, before, quarter) > 1.0e-3f)
+                {
+                    const auto change = juce::Decibels::gainToDecibels (taken.getRMSLevel (slot, after, quarter) / taken.getRMSLevel (slot, before, quarter), -200.0f);
+                    const auto good = change < -20.0f;
+                    std::cout << "  channel " << slot + 1 << ": " << juce::String (change, 1) << " dB" << (good ? "" : "   <-- WRONG") << std::endl;
+                    faults += good ? 0 : 1;
+                }
+
+            step = 7;
+        }
+        else if (step == 7)
+        {
             std::cout << "slowest block " << juce::String (slowest.load(), 2) << " ms of " << juce::String (1000.0 * block / rate, 2) << std::endl;
             if (saved != juce::File())
             {
@@ -230,6 +274,17 @@ private:
             std::cout << (faults == 0 ? "PASS" : "FAIL") << std::endl;
             finish (faults == 0 ? 0 : 1);
         }
+    }
+
+    /** The master's overall level, by whatever name. */
+    juce::AudioProcessorParameter* findVolume()
+    {
+        for (const auto* name : { "Global Volume", "Preset Level", "Master Volume", "Volume", "Level" })
+            for (auto* parameter : plugin.rack().master()->getParameters())
+                if (parameter->getName (64).equalsIgnoreCase (name))
+                    return parameter;
+
+        return nullptr;
     }
 
     void finish (int code)
@@ -276,6 +331,8 @@ private:
     std::unique_ptr<juce::AudioProcessorEditor> editor;
 
     int step = 0, faults = 0;
+    juce::AudioProcessorParameter* volume = nullptr;
+    bool turned = false;
     const juce::uint32 started = juce::Time::getMillisecondCounter();
     juce::uint32 began = 0;
 };

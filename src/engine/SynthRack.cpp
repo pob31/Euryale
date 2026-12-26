@@ -28,6 +28,9 @@ namespace euryale
         /** A copy goes back to work after this long even if its state never looked right. */
         constexpr juce::uint32 settledAtLatest = 4000;
 
+        /** How long a synth is quiet before its new preset is taken to be complete. */
+        constexpr juce::uint32 presetIsCompleteAfter = 500;
+
         constexpr float silence = 1.0e-4f;
 
         juce::MemoryBlock stateOf (juce::AudioProcessor& synth)
@@ -58,6 +61,7 @@ namespace euryale
     {
         stopTimer();
         listeners.call (&Listener::masterAboutToGo);
+        setMaster (nullptr);
 
         for (int slot = 0; slot < HostedEngine::capacity; ++slot)
         {
@@ -97,6 +101,7 @@ namespace euryale
         given = synth.state;
         wanted = std::move (synth);
         masterHasState = false;
+        turnedSince.clear();
         error.clear();
 
         for (int slot = 0; slot < HostedEngine::capacity; ++slot)
@@ -129,7 +134,10 @@ namespace euryale
 
         // The new copies take the master as it is now.
         if (wanted.has_value() && wantedSlots > before && masterHasState && master() != nullptr)
+        {
             given = stateOf (*master());
+            turnedSince.clear();
+        }
 
         for (int slot = before; slot < wantedSlots; ++slot)
             if (wanted.has_value()) begin (slot, Job::load);
@@ -148,12 +156,126 @@ namespace euryale
             return;
 
         given = stateOf (*master());
+        turnedSince.clear();
+        untold = false;
 
         for (int slot = 1; slot < wantedSlots; ++slot)
             if (const auto job = work[static_cast<std::size_t> (slot)].job; job != Job::load && job != Job::empty)
                 begin (slot, Job::giveState);
 
         changed();
+    }
+
+    void SynthRack::setEditing (bool isOpen)
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+
+        if (isOpen)
+        {
+            if (! editing)
+            {
+                ear.turned.clear();
+                ear.preset = ear.other = false;
+            }
+
+            editing = true;
+            closing = false;
+        }
+        else if (editing)
+        {
+            // What was turned just before the window closed still counts, and so does a preset
+            // that is not complete yet: that one is followed to its end.
+            follow (juce::Time::getMillisecondCounter());
+            closing = ear.preset.load();
+            editing = closing;
+        }
+    }
+
+    void SynthRack::Ear::audioProcessorParameterChanged (juce::AudioProcessor*, int index, float value)
+    {
+        // Nothing but this test on the audio thread.
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+        {
+            turned[index] = value;
+            last = juce::Time::getMillisecondCounter();
+        }
+    }
+
+    void SynthRack::Ear::audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details)
+    {
+        if (details.programChanged)             preset = true;
+        if (details.nonParameterStateChanged)   other = true;
+        if (details.latencyChanged)             latency = true;
+        last = juce::Time::getMillisecondCounter();
+    }
+
+    void SynthRack::setMaster (juce::AudioProcessor* synth)
+    {
+        if (listenedTo != nullptr)
+            listenedTo->removeListener (&ear);
+
+        listenedTo = synth;
+        ear.turned.clear();
+        ear.preset = ear.other = false;
+        untold = false;
+
+        if (synth != nullptr)
+            synth->addListener (&ear);
+    }
+
+    /*  Parameters are the one thing the message thread sets in a copy that is playing: hosted
+        synths and ours take them through atomics, as they do from any host's window. */
+    void SynthRack::turn (int slot, const std::map<int, float>& parameters)
+    {
+        auto* synth = engine.synth (slot);
+        const auto* first = engine.synth (0);
+
+        if (synth == nullptr || first == nullptr || synth->getParameters().size() != first->getParameters().size())
+            return;
+
+        for (const auto& [index, value] : parameters)
+            if (auto* parameter = synth->getParameters()[index])
+                parameter->setValue (value);
+    }
+
+    void SynthRack::follow (juce::uint32 now)
+    {
+        if (ear.latency.exchange (false))
+            changed();
+
+        if (! editing || master() == nullptr || ! masterHasState)
+        {
+            ear.turned.clear();
+            return;
+        }
+
+        if (! ear.turned.empty())
+        {
+            for (int slot = 1; slot < wantedSlots; ++slot)
+                if (work[static_cast<std::size_t> (slot)].job == Job::none)
+                    turn (slot, ear.turned);
+
+            for (const auto& [index, value] : ear.turned)
+                turnedSince[index] = value;
+
+            ear.turned.clear();
+        }
+
+        if (now - ear.last.load() < presetIsCompleteAfter)
+            return;
+
+        if (closing)
+            editing = closing = false;
+
+        const auto said = ear.other.exchange (false);
+
+        if (ear.preset.exchange (false))
+            syncAll();
+        else if (said && ! untold)
+        {
+            untold = true;
+            changed();
+        }
     }
 
     void SynthRack::prepare (double rate, int block)
@@ -241,6 +363,7 @@ namespace euryale
         if (! given.isEmpty())
             synth->setStateInformation (given.getData(), static_cast<int> (given.getSize()));
 
+        if (slot == 0) setMaster (synth.get());
         engine.exchange (slot, std::move (synth));
         begin (slot, Job::settle);
     }
@@ -294,6 +417,7 @@ namespace euryale
         }
 
         bool somethingHappened = false;
+        follow (now);
 
         for (int slot = 0; slot < HostedEngine::capacity; ++slot)
         {
@@ -306,7 +430,10 @@ namespace euryale
                 continue;
 
             if (w.job == Job::empty || w.job == Job::load)
+            {
+                if (slot == 0) setMaster (nullptr);
                 engine.exchange (slot, nullptr);        // the old one first: it may be large
+            }
 
             if (w.job == Job::empty)
             {
@@ -332,7 +459,11 @@ namespace euryale
             else if (hasSettled (slot, w, now))
             {
                 if (engine.synth (slot) != nullptr)
+                {
+                    // What was turned while it was away.
+                    if (slot > 0) turn (slot, turnedSince);
                     engine.resume (slot, w.toldMpe);
+                }
 
                 w.job = Job::none;
                 if (slot == 0) masterHasState = true;
@@ -373,6 +504,7 @@ namespace euryale
 
         if (toLoad > 0)     return "Loading, " + juce::String (wantedSlots - toLoad) + " of " + juce::String (wantedSlots);
         if (toSettle > 0)   return "Getting ready, " + juce::String (wantedSlots - toSettle) + " of " + juce::String (wantedSlots);
+        if (untold)         return "The synth has changed in a way it does not explain: Sync all passes it on";
         return juce::String (wantedSlots) + " copies ready";
     }
 

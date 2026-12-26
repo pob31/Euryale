@@ -184,7 +184,7 @@ namespace euryale
         choose.onClick = [this] { chooseSynth(); };
         edit.onClick = [this] { showSynthWindow(); };
         sync.onClick = [this] { euryale.rack().syncAll(); };
-        sync.setTooltip ("Gives every copy the sound of the one you edit");
+        sync.setTooltip ("Gives every copy the sound of the one you edit. They follow it by themselves; this is for what a synth does not tell");
         status.setColour (juce::Label::textColourId, quietText);
 
         for (auto* child : std::initializer_list<juce::Component*> { &choose, &edit, &sync, &slotCount, &status })
@@ -217,7 +217,7 @@ namespace euryale
 
     PluginEditor::~PluginEditor()
     {
-        window.reset();
+        closeSynthWindow();
         euryale.list().removeChangeListener (this);
         euryale.rack().removeListener (this);
     }
@@ -225,7 +225,16 @@ namespace euryale
     //==============================================================================
     void PluginEditor::rackChanged()                                    { message.clear(); updateWords(); }
     void PluginEditor::changeListenerCallback (juce::ChangeBroadcaster*) { updateWords(); }
-    void PluginEditor::masterAboutToGo()                                { window.reset(); }
+    void PluginEditor::masterAboutToGo()                                { closeSynthWindow(); }
+
+    void PluginEditor::closeSynthWindow()
+    {
+        if (window == nullptr)
+            return;
+
+        window.reset();
+        euryale.rack().setEditing (false);
+    }
 
     void PluginEditor::updateWords()
     {
@@ -327,7 +336,10 @@ namespace euryale
         if (auto* master = euryale.rack().master())
         {
             if (master->hasEditor())
-                window = std::make_unique<SynthWindow> (*master, euryale.rack().name(), [this] { window.reset(); });
+            {
+                euryale.rack().setEditing (true);
+                window = std::make_unique<SynthWindow> (*master, euryale.rack().name(), [this] { closeSynthWindow(); });
+            }
             else
             {
                 message = euryale.rack().name() + " has no window";

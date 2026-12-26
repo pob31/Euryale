@@ -5,6 +5,7 @@
 *.sh   text eol=lf
 *.py   text eol=lf
 *.ps1  text eol=lf
+*.lua  text eol=lf
 
 # Read by tools that tolerate CRLF, pinned anyway so a line-ending flip never
 # hides the one line that changed in a cross-platform diff.

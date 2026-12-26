@@ -153,7 +153,7 @@ The message thread never touches an instance the audio thread may be running. Ea
 
 `live → fading out → detached → fading in → live`
 
-Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. While it has the copy it also runs it, unheard, until it has taken its state and is quiet: some synths take a state only while processing, and the host may not be calling. When the host has stopped calling there is no one to announce *detached*, so that case has its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
+Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. While it has the copy it also runs it, unheard, until it has taken its state and is quiet: some synths take a state only while processing, and the host may not be calling. When the host has stopped calling there is no one to announce *detached*, so that case has its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path. Parameter values are the one exception: they are set while a copy plays, as any host does.
 
 ### Real-time
 
@@ -308,6 +308,16 @@ The copies stay in step with the master, without the player noticing.
 - 16 copies. If the CPU is too high, stay at 8, then skip silent copies.
 
 **Gate:** an automated test where the test synth hides an edit, and “Sync all” brings it to every copy. By hand, turning a knob while holding a chord changes every note, and a preset change does not click. **[ears]**
+
+**Works on Windows, 2026-12-26; the gate waits for the author's ears.** With the synth's window open, the copies follow it:
+
+- A knob turned by hand is turned in every copy, notes sounding. Tried on Surge XT and Equator2 by turning their volume down under a held chord: every channel followed. Changes that MIDI makes to a synth's parameters stay with their note.
+- A new preset is copied whole, half a second after the synth has gone quiet, by its “program” notice. Closing the window earlier does not lose it. The copies' held notes fade out for it, about a quarter of a second in all with Surge XT; the master's plays on.
+- A synth that only says that “something else” changed does not trigger a copy, which would cut notes at each touch of a knob. The window says so instead, and offers “Sync all”.
+- The latency follows the synth's.
+- 16 copies of Surge XT load in 3.7 s, and their slowest block took 1.6 ms of the 5.3 there are.
+
+Not done: VST3 note expression, which stays optional. **[ears]** To do by hand: choose presets in Surge XT and Equator2 with a chord held, and listen for clicks and for a note that did not follow.
 
 ### 1.6 Sessions and outputs · M
 

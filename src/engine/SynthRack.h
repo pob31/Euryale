@@ -20,7 +20,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 
@@ -29,7 +31,16 @@ namespace euryale
     /*  THE MESSAGE THREAD'S SIDE OF THE HOSTED ENGINE: loads the synth into every slot, copies
         state from the master to the others, and puts each copy back to work when it is ready.
 
-        Slot 0 holds the MASTER, the only copy whose window opens.
+        Slot 0 holds the MASTER, the only copy whose window opens. While it is open (setEditing)
+        the copies follow it, in two ways (docs/spikes/1.1-cloning.md says why both):
+
+          a parameter turned by hand is turned in every copy, a tick later, notes sounding;
+          a new preset is copied whole, when the synth has said "program" and then been quiet for
+          half a second: Surge XT tells no parameter of it, Equator2 tells hundreds in two waves.
+
+        BY HAND means: on the message thread. A synth also reports what MIDI does to its
+        parameters, from the audio thread, and that is one note's business: passed on, one
+        finger's slide would move every note.
 
         A loaded synth blocks the message thread for as long as it takes to load, up to a second
         for a large one. Copies are therefore loaded one a tick, and the slots that are ready
@@ -72,6 +83,13 @@ namespace euryale
         /** Gives every copy the master's state. */
         void syncAll();
 
+        /** Whether the master's window is open, and the copies are to follow it. */
+        void setEditing (bool isOpen);
+
+        /** The master has said that something changed which no parameter tells and which is no
+            preset either. "Sync all" would pass it on. */
+        bool hasUntoldEdit() const noexcept         { return untold; }
+
         /** From prepareToPlay, while no block runs. */
         void prepare (double rate, int block);
 
@@ -105,7 +123,21 @@ namespace euryale
             bool toldMpe = false;
         };
 
+        /** Hears the master, from any thread. */
+        struct Ear final : juce::AudioProcessorListener
+        {
+            void audioProcessorParameterChanged (juce::AudioProcessor*, int index, float value) override;
+            void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override;
+
+            std::map<int, float> turned;            // message thread only
+            std::atomic<bool> preset { false }, other { false }, latency { false };
+            std::atomic<juce::uint32> last { 0 };
+        };
+
         void timerCallback() override               { tick(); }
+        void follow (juce::uint32 now);
+        void turn (int slot, const std::map<int, float>& parameters);
+        void setMaster (juce::AudioProcessor* synth);
 
         void begin (int slot, Job job);
         bool isDetached (int slot);
@@ -126,6 +158,11 @@ namespace euryale
         juce::String error;
         int wantedSlots = 8;
         std::array<Work, HostedEngine::capacity> work;
+
+        Ear ear;
+        juce::AudioProcessor* listenedTo = nullptr;
+        std::map<int, float> turnedSince;           // since `given` was read: for copies still away
+        bool editing = false, closing = false, untold = false;
 
         std::uint32_t lastBlocks = 0;
         juce::uint32 lastBlockTime = 0;

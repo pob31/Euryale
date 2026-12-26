@@ -131,8 +131,8 @@ namespace euryale
 
         const auto playing = [this]
         {
-            if (auto* playHead = getPlayHead())
-                if (const auto position = playHead->getPosition())
+            if (auto* head = getPlayHead())
+                if (const auto position = head->getPosition())
                     return position->getIsPlaying();
             return false;
         }();
