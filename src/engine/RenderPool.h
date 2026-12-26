@@ -63,9 +63,9 @@ namespace euryale
         void* currentContext = nullptr;
 
         // Apart, so that the cores do not fight over one line of cache.
-        char apartFromAbove[64] {};
+        [[maybe_unused]] char apartFromAbove[64] {};
         std::atomic<std::uint64_t> next { 0 };      // the count above, the next index below
-        char apartFromNext[64] {};
+        [[maybe_unused]] char apartFromNext[64] {};
         std::atomic<int> done { 0 };
     };
 }

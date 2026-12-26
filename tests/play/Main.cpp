@@ -212,7 +212,7 @@ namespace
             result.longest = std::max (result.longest.load(), static_cast<int> (took * 1.0e6));
             ++result.times[static_cast<std::size_t> (juce::jlimit (0, 1999, static_cast<int> (took * 1.0e5)))];
             std::size_t sounding = 0;
-            for (int slot = 0; slot < 16; ++slot) sounding += plugin.pitchIn (slot) >= 0 ? 1 : 0;
+            for (int slot = 0; slot < 16; ++slot) if (plugin.pitchIn (slot) >= 0) ++sounding;
             result.sums[sounding] += took * 1000.0;
             ++result.counts[sounding];
             if (! result.each.empty()) result.each[static_cast<std::size_t> (b)] = static_cast<float> (took * 1000.0);
