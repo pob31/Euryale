@@ -199,7 +199,7 @@ private:
         }
         else if (step == 3 && editor != nullptr && juce::Time::getMillisecondCounter() - began > 4300)
         {
-            // While the chord is held.
+            // While the chord is held, with a test tone in the last output.
             const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
             picture.deleteFile();
             if (const auto stream = picture.createOutputStream()) juce::PNGImageFormat().writeImageToStream (image, *stream);

@@ -105,6 +105,10 @@ namespace euryale
     {
         coordinator->prepare (sampleRate);
         synths.prepare (sampleRate, maximumBlockSize);
+        tone.prepare (sampleRate, maximumBlockSize);
+        tone.setSignalType (spatcore::io::TestSignalGenerator::SignalType::PinkNoise);
+        tone.setLevel (-20.0f);
+        toneNow = -1;
 
         for (auto& pitch : pitches)
             pitch.store (-1);
@@ -115,6 +119,7 @@ namespace euryale
     void PluginProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
     {
         const juce::ScopedNoDenormals noDenormals;
+        const auto began = juce::Time::getHighResolutionTicks();
         const auto total = audio.getNumSamples();
 
         // A slot by its bus: a host that switches one off moves every channel after it.
@@ -186,6 +191,14 @@ namespace euryale
         }
 
         midi.clear();
+
+        if (total > 0 && ! isNonRealtime())
+        {
+            const auto took = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - began);
+            const auto share = static_cast<float> (took * engine.sampleRate() / total);
+            loadNow = share > loadNow ? share : loadNow + 0.02f * (share - loadNow);     // a peak is seen, then falls
+            loadSeen.store (loadNow);
+        }
     }
 
     void PluginProcessor::processPart (const std::array<float*, outputChannels>& outputs, int samples, std::size_t eventCount, bool playing) noexcept
@@ -209,6 +222,21 @@ namespace euryale
         coordinator->process ({ samples, playing }, { events.data(), eventCount }, engine);
         engine.render (outputs, samples, reader.monoRead(), getPlayHead());
         mpeSeen.store (coordinator->isMpe());
+
+        // The generator's own channel is always its first: each slot is a buffer of one here.
+        if (const auto wanted = toneSlot.load(); wanted != toneNow)
+        {
+            toneNow = wanted;
+            tone.setOutputChannel (-1);         // so that it rises again
+            tone.setOutputChannel (toneNow >= 0 ? 0 : -1);
+        }
+
+        if (toneNow >= 0 && toneNow < outputChannels)
+            if (auto* output = outputs[static_cast<std::size_t> (toneNow)])
+            {
+                juce::AudioBuffer<float> slot (&output, 1, samples);
+                tone.renderNextBlock (slot, 0, samples);
+            }
     }
 
     //==============================================================================

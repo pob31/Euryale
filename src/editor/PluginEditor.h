@@ -67,7 +67,9 @@ namespace euryale
         std::vector<std::unique_ptr<SlotView>> slots;
         std::vector<std::unique_ptr<Option>> options;
         juce::Component* tailTime = nullptr;    // one of the options
-        int shownLayout = -1;
+        int shownLayout = -1, shownLoad = -1;
+        bool shownMpe = false;
+        juce::TooltipWindow tooltips { this };
 
         std::unique_ptr<juce::FileChooser> chooser;
         std::unique_ptr<SynthWindow> window;

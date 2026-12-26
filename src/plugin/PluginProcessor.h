@@ -24,6 +24,8 @@
 
 #include <coordinator/Coordinator.h>
 
+#include <spatcore/io/TestSignalGenerator.h>
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
@@ -73,6 +75,14 @@ namespace euryale
         float takeLevel (int slot) noexcept                     { return engine.takeLevel (slot); }
         HostedEngine::State slotState (int slot) const noexcept { return engine.state (slot); }
         bool isMpe() const noexcept                             { return mpeSeen.load(); }
+
+        /** Pink noise in one slot's output instead of what it plays, to find it in a venue; -1 for
+            none. It rises over half a second, for ears and loudspeakers. */
+        void setTestTone (int slot) noexcept                    { toneSlot.store (slot); }
+        int testTone() const noexcept                           { return toneSlot.load(); }
+
+        /** The share of the time there is that the last blocks took, smoothed; 1 is all of it. */
+        float load() const noexcept                             { return loadSeen.load(); }
 
         /** What this session needs and this version does not know, or nothing. */
         juce::String unknownEngine() const;
@@ -127,10 +137,15 @@ namespace euryale
         std::array<MidiEvent, 2048> events {};
         std::array<bool, outputChannels> usable {};
         bool reseeding = false;
+        spatcore::io::TestSignalGenerator tone;
+        int toneNow = -1;
+        float loadNow = 0.0f;
 
         std::atomic<int> slotCount { 8 };
         std::array<std::atomic<int>, outputChannels> pitches;
         std::atomic<bool> mpeSeen { false };
+        std::atomic<int> toneSlot { -1 };
+        std::atomic<float> loadSeen { 0.0f };
 
         JUCE_DECLARE_WEAK_REFERENCEABLE (PluginProcessor)
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginProcessor)

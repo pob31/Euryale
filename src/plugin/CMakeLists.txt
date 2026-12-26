@@ -36,6 +36,8 @@ set(EURYALE_PLUGIN_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/PluginProcessor.cpp"
     "${CMAKE_SOURCE_DIR}/src/engine/HostedEngine.h"
     "${CMAKE_SOURCE_DIR}/src/engine/HostedEngine.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/Memory.h"
+    "${CMAKE_SOURCE_DIR}/src/engine/Memory.cpp"
     "${CMAKE_SOURCE_DIR}/src/engine/SynthList.h"
     "${CMAKE_SOURCE_DIR}/src/engine/SynthList.cpp"
     "${CMAKE_SOURCE_DIR}/src/engine/SynthRack.h"

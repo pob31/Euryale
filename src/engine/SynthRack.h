@@ -117,6 +117,10 @@ namespace euryale
 
         int latency() const;
 
+        /** What one copy takes, in megabytes, as seen while the second one loaded; 0 when unknown.
+            The first brings what all share. */
+        double memoryPerCopy() const noexcept       { return perCopy; }
+
         void addListener (Listener* l)              { listeners.add (l); }
         void removeListener (Listener* l)           { listeners.remove (l); }
 
@@ -161,6 +165,7 @@ namespace euryale
         Factory make;
 
         std::optional<Synth> wanted;
+        double perCopy = 0.0;
         juce::MemoryBlock given;                    // the state the copies are to have, or empty
         bool masterHasState = false;
         juce::String error;

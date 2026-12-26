@@ -333,7 +333,7 @@ What was saved comes back, everywhere.
 **Works in Reaper on Windows, 2026-12-26.** Live, the Mac and the author's own sessions remain.
 
 - The saved state is version 1, described above `getStateInformation`. An engine it does not know is kept word for word.
-- **A bounce waits.** When the host renders faster or slower than real time, the plugin holds the render until its synths are loaded, for a minute at most. In Reaper, 12 renders out of 12 started complete, asked for while Surge XT was still loading, half of them straight after opening the project.
+- **A bounce waits.** When the host renders faster or slower than real time, the plugin holds the render until its synths are loaded, for a minute at most. In Reaper, 12 renders out of 12 started complete, asked for while Surge XT was still loading, half of them straight after opening the project. Equator2, which takes 10 s, passed the same way.
 - In real time nothing can wait: a session that is played at once is silent until its copies are ready, about 2 s for Surge XT and 10 s for Equator2.
 - A missing synth is named, its sound is kept, and “Try again” loads it once it is installed. A session from another computer finds the synth by the list, or by its file name.
 - “Start over now” is a parameter, so a DAW can automate it, and any controller can be chosen for it. It goes back to the seed; a new order takes a new seed. That is how “reseed” was read: the author may want it otherwise.
@@ -358,6 +358,8 @@ The PRD's single screen: synth name and Edit, the row of slots with note and lev
 - Colour is never the only sign of a state, as in Go.dot.
 
 **Gate:** the author patches 16 channels into WFS-DIY using the test tones alone, then plays, without reading a manual. **[ears]**
+
+**Partly built, 2026-12-26:** a test tone in any slot by clicking it (pink noise at -20 dBFS, rising over half a second, with no synth needed), the CPU's peaks, the memory the copies take, and what 16 of them would add before they are asked for. Missing: the tail mode's guarantee in words, and the author's eye on all of it.
 
 ### 1.9 Acceptance and release · M
 

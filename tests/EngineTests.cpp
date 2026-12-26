@@ -189,6 +189,27 @@ TEST_CASE ("engine: one side of a copy, or both, become its channel")
     CHECK (host.peak (0) == doctest::Approx (both).epsilon (0.02));     // the test synth's sides are alike
 }
 
+TEST_CASE ("engine: a test tone is in its own output alone, rises slowly, and needs no synth")
+{
+    for (const auto variant : { Variant::wide, Variant::multiOut })
+    {
+        Host host { variant };
+        host.plugin.setTestTone (4);
+        host.run (0.01);
+        CHECK (host.peak (4) < 0.02f);          // it does not jump at anyone
+        host.run (1.0);
+        for (int channel = 0; channel < 16; ++channel)
+        {
+            if (channel == 4) CHECK (host.peak (channel) > 0.05f);
+            else              CHECK (host.peak (channel) == 0.0f);
+        }
+
+        host.plugin.setTestTone (-1);
+        host.run (0.1);
+        CHECK (host.peak (4) == 0.0f);
+    }
+}
+
 TEST_CASE ("engine: blocks longer than announced, and note times within them")
 {
     Host host;
@@ -809,6 +830,7 @@ TEST_CASE ("real time: playing asks for no memory")
     }
 
     CHECK (during == 0);
+    CHECK (host.plugin.load() > 0.0f);
 }
 
 /*  The host's two threads for real. Everything the message thread may do is done while the audio

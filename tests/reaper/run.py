@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Euryale in REAPER, without a hand on the mouse: a chord, one note a channel.
 
-Usage:   python tests/reaper/run.py <reaper> <folder of Euryale's .vst3s> <state> <output folder>
+Usage:   python tests/reaper/run.py <reaper> <folder of Euryale's .vst3s> <state> <output folder> [Wide|Multi-out]
 Where:   <state> is what `euryale_play <synth.vst3> --save <state>` wrote.
 Checks:  a render, and another after the project was saved and opened again: five channels
          sound, from the first tenth of a second on (give it a synth without a slow attack), and eleven are silent. The renders start
@@ -90,8 +90,9 @@ def run(reaper: str, plugins: Path, state: Path, out: Path, name: str) -> tuple[
 
 def main() -> int:
     reaper, plugins, state, out = sys.argv[1], *(Path(p).resolve() for p in sys.argv[2:5])
+    names = [f"Euryale {v}" for v in (sys.argv[5:] or ["Wide", "Multi-out"])]
     with ThreadPoolExecutor(2) as pool:
-        results = list(pool.map(lambda name: run(reaper, plugins, state, out, name), ["Euryale Wide", "Euryale Multi-out"]))
+        results = list(pool.map(lambda name: run(reaper, plugins, state, out, name), names))
     print("\n".join(text for _, text in results))
     good = all(ok for ok, _ in results)
     print("PASS" if good else "FAIL")

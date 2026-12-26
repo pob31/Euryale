@@ -26,10 +26,21 @@ namespace euryale
 
     //==============================================================================
     /** One slot: its number, the note in it, its level, and a word when it is not playing. */
-    class PluginEditor::SlotView final : public juce::Component
+    class PluginEditor::SlotView final : public juce::Component,
+                                         public juce::SettableTooltipClient
     {
     public:
-        SlotView (PluginProcessor& p, int s) : processor (p), slot (s) { setInterceptsMouseClicks (false, false); }
+        SlotView (PluginProcessor& p, int s) : processor (p), slot (s)
+        {
+            setTitle ("Slot " + juce::String (slot + 1));
+            setTooltip ("Click for a test tone in this output alone, and again to stop it");
+        }
+
+        void mouseUp (const juce::MouseEvent& event) override
+        {
+            if (event.mouseWasClicked())
+                processor.setTestTone (processor.testTone() == slot ? -1 : slot);
+        }
 
         void update()
         {
@@ -37,13 +48,15 @@ namespace euryale
             const auto newState = processor.slotState (slot);
             const auto newLevel = std::max (processor.takeLevel (slot), level * 0.8f);
             const auto newUsed = slot < processor.rack().slotCount();
+            const auto newTone = processor.testTone() == slot;
 
-            if (newPitch != pitch || newState != state || std::abs (newLevel - level) > 0.0005f || newUsed != used)
+            if (newPitch != pitch || newState != state || std::abs (newLevel - level) > 0.0005f || newUsed != used || newTone != tone)
             {
                 pitch = newPitch;
                 state = newState;
                 level = newLevel;
                 used = newUsed;
+                tone = newTone;
                 repaint();
             }
         }
@@ -64,17 +77,17 @@ namespace euryale
                 g.fillRoundedRectangle (area.withTop (area.getBottom() - height), 4.0f);
             }
 
-            if (pitch >= 0)
+            if (pitch >= 0 || tone)
             {
-                g.setColour (accent);
+                g.setColour (tone ? juce::Colours::orange : accent);
                 g.drawRoundedRectangle (area, 4.0f, 2.0f);
             }
 
-            g.setColour (used ? juce::Colours::white : quietText.withAlpha (0.5f));
+            g.setColour (used || tone ? juce::Colours::white : quietText.withAlpha (0.5f));
             g.setFont (juce::FontOptions (13.0f));
             g.drawText (juce::String (slot + 1), area.removeFromTop (20.0f), juce::Justification::centred);
-            g.setFont (juce::FontOptions (pitch >= 0 ? 17.0f : 11.0f));
-            g.drawText (pitch >= 0 ? juce::MidiMessage::getMidiNoteName (pitch, true, true, 3)
+            g.setFont (juce::FontOptions (pitch >= 0 && ! tone ? 17.0f : 11.0f));
+            g.drawText (tone ? juce::String ("tone") : pitch >= 0 ? juce::MidiMessage::getMidiNoteName (pitch, true, true, 3)
                                    : ! used ? juce::String ("off") : live ? juce::String ("ready") : state == HostedEngine::State::detached ? juce::String ("empty") : juce::String ("wait"),
                         area, juce::Justification::centred);
         }
@@ -85,7 +98,7 @@ namespace euryale
         int pitch = -1;
         HostedEngine::State state = HostedEngine::State::detached;
         float level = 0.0f;
-        bool used = true;
+        bool used = true, tone = false;
     };
 
     //==============================================================================
@@ -226,6 +239,7 @@ namespace euryale
 
     PluginEditor::~PluginEditor()
     {
+        euryale.setTestTone (-1);
         closeSynthWindow();
         euryale.list().removeChangeListener (this);
         euryale.rack().removeListener (this);
@@ -251,6 +265,10 @@ namespace euryale
         choose.setButtonText (rack.name().isEmpty() ? juce::String ("Choose a synth...") : rack.name());
         edit.setEnabled (rack.master() != nullptr);
         sync.setEnabled (rack.master() != nullptr && ! rack.isBusy());
+
+        // What sixteen would take, before they are asked for.
+        const auto more = rack.memoryPerCopy() * 8.0 / 1024.0;
+        slotCount.changeItemText (16, "16 copies" + (more > 1.0 && rack.slotCount() == 8 ? " (+" + juce::String (more, 1) + " GB)" : juce::String()));
         slotCount.setSelectedId (rack.slotCount(), juce::dontSendNotification);
 
         const auto scanning = euryale.list().progress();
@@ -263,6 +281,13 @@ namespace euryale
     {
         for (auto& slot : slots)
             slot->update();
+
+        if (const auto load = juce::roundToInt (100.0f * euryale.load()); load != shownLoad || euryale.isMpe() != shownMpe)
+        {
+            shownLoad = load;
+            shownMpe = euryale.isMpe();
+            repaint (getLocalBounds().removeFromBottom (40));
+        }
 
         // Measured tails have no time of their own to set.
         if (tailTime != nullptr)
@@ -368,7 +393,7 @@ namespace euryale
         g.fillAll (background);
         g.setColour (quietText);
         g.setFont (juce::FontOptions (12.0f));
-        g.drawText (euryale.getName() + " " + EURYALE_VERSION_STRING + (euryale.isMpe() ? ", MPE" : ""),
+        g.drawText ("CPU peak " + juce::String (std::max (0, shownLoad)) + " %" + (shownMpe ? "    MPE" : "") + "    " + euryale.getName() + " " + EURYALE_VERSION_STRING,
                     getLocalBounds().reduced (margin).removeFromBottom (16), juce::Justification::bottomRight);
     }
 
@@ -382,7 +407,7 @@ namespace euryale
         edit.setBounds (top.removeFromLeft (70));
         top.removeFromLeft (8);
         sync.setBounds (top.removeFromLeft (90));
-        slotCount.setBounds (top.removeFromRight (110));
+        slotCount.setBounds (top.removeFromRight (170));
         status.setBounds (area.removeFromTop (26));
 
         auto row = area.removeFromTop (92);

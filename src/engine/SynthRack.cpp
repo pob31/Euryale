@@ -16,6 +16,8 @@
 
 #include "SynthRack.h"
 
+#include "Memory.h"
+
 #include <cmath>
 
 namespace euryale
@@ -100,6 +102,7 @@ namespace euryale
         JUCE_ASSERT_MESSAGE_THREAD
         given = synth.state;
         wanted = std::move (synth);
+        perCopy = 0.0;
         masterHasState = false;
         turnedSince.clear();
         error.clear();
@@ -377,6 +380,7 @@ namespace euryale
     void SynthRack::loadInto (int slot)
     {
         juce::String problem;
+        const auto before = processMemoryMB();
         auto synth = make (wanted->description, engine.sampleRate(), engine.maximumBlock(), problem);
 
         if (synth == nullptr)
@@ -395,6 +399,7 @@ namespace euryale
         if (! given.isEmpty())
             synth->setStateInformation (given.getData(), static_cast<int> (given.getSize()));
 
+        if (slot == 1) perCopy = std::max (0.0, processMemoryMB() - before);
         if (slot == 0) setMaster (synth.get());
         engine.exchange (slot, std::move (synth));
         begin (slot, Job::settle);
@@ -539,7 +544,8 @@ namespace euryale
         if (toLoad > 0)     return "Loading, " + juce::String (wantedSlots - toLoad) + " of " + juce::String (wantedSlots);
         if (toSettle > 0)   return "Getting ready, " + juce::String (wantedSlots - toSettle) + " of " + juce::String (wantedSlots);
         if (untold)         return "The synth has changed in a way it does not explain: Sync all passes it on";
-        return juce::String (wantedSlots) + " copies ready";
+        return juce::String (wantedSlots) + " copies ready"
+                 + (perCopy > 100.0 ? ", about " + juce::String (perCopy * wantedSlots / 1024.0, 1) + " GB of memory" : juce::String());
     }
 
     std::optional<SynthRack::Synth> SynthRack::current() const
