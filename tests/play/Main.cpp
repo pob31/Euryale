@@ -151,8 +151,7 @@ namespace
     }
 }
 
-/*  The message loop can be run once and stopped once, so the whole session is one: a small
-    sequence of steps, each waiting for something, on a timer. */
+/*  The whole session: a small sequence of steps, each waiting for something, on a timer. */
 struct Session final : private juce::Timer
 {
     Session (juce::File synthFile, int slotsWanted, std::vector<int> notesToPlay, juce::File output, bool isExact, juce::File stateFile, juce::File pictureFile)
@@ -178,6 +177,7 @@ struct Session final : private juce::Timer
     ~Session() override { closing = true; if (host.joinable()) host.join(); }
 
     int result = 1;
+    bool finished = false;
 
 private:
     void timerCallback() override
@@ -291,7 +291,7 @@ private:
     {
         stopTimer();
         result = code;
-        juce::MessageManager::getInstance()->stopDispatchLoop();
+        finished = true;
     }
 
     void runHost()
@@ -366,6 +366,10 @@ int main (int argc, char** argv)
     }
 
     Session session (synth, slots, notes, wav, exact, save, picture);
-    juce::MessageManager::getInstance()->runDispatchLoop();
+
+    // A moment at a time: on macOS the endless loop returns at once in a console program.
+    while (! session.finished)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
     return session.result;
 }

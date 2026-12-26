@@ -51,7 +51,6 @@ target_compile_definitions(euryale_juce_config INTERFACE
     JUCE_WEB_BROWSER=0              # no webkit on Linux, no WebView2 on Windows
     JUCE_USE_CURL=0
     JUCE_STRICT_REFCOUNTEDPOINTER=1
-    JUCE_MODAL_LOOPS_PERMITTED=0    # a modal loop inside a host is a hang
 
     # The VST3 class ID is derived differently under each value of this switch, so it is
     # part of the plugins' identity and never changes once a session has saved one.
@@ -127,6 +126,7 @@ if(EURYALE_BUILD_TESTS)
         PUBLIC  euryale::deps
         PRIVATE juce::juce_audio_processors juce::juce_audio_formats)
 
-    # As the plugins, so that the tests host as they do.
-    target_compile_definitions(euryale_juce PUBLIC JUCE_PLUGINHOST_VST3=1)
+    # Hosting as in the plugins. The modal loops are the tests' alone: they run the message loop
+    # for a moment at a time. In a plugin they are off, JUCE's default: one inside a host is a hang.
+    target_compile_definitions(euryale_juce PUBLIC JUCE_PLUGINHOST_VST3=1 JUCE_MODAL_LOOPS_PERMITTED=1)
 endif()
