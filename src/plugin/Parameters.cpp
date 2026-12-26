@@ -62,6 +62,9 @@ namespace euryale
         number (id::tailTime, "Tail time", 0, 30000, 1000, inMs);
         choice (id::mpe, "MPE", { "Automatic", "Off", "On" }, 0);
         toggle (id::resetOnStart, "Start over with the transport", true);
+        number (id::resetController, "Start over on controller", -1, 127, -1, juce::AudioParameterIntAttributes().withStringFromValueFunction (
+                [] (int controller, int) { return controller < 0 ? juce::String ("Off") : "CC " + juce::String (controller); }));
+        toggle (id::reseed, "Start over now", false);
         choice (id::monoRead, "Read each copy as", { "Left + right", "Left", "Right" }, 0);
 
         return list;
@@ -84,6 +87,8 @@ namespace euryale
         samePlace = find (id::samePlace);   tailMode = find (id::tailMode);     tailTime = find (id::tailTime);
         mpe = find (id::mpe);               resetOnStart = find (id::resetOnStart);
         mono = find (id::monoRead);
+        resetController = find (id::resetController);
+        reseedNow = find (id::reseed);
     }
 
     Settings ParameterReader::settings (int slotCount) const noexcept
@@ -112,7 +117,13 @@ namespace euryale
         s.fixedTailMs = whole (tailTime);
         s.mpe = static_cast<MpeMode> (whole (mpe));
         s.resetOnTransportStart = isOn (resetOnStart);
+        s.resetController = whole (resetController);
         return s;
+    }
+
+    bool ParameterReader::reseed() const noexcept
+    {
+        return reseedNow->load (std::memory_order_relaxed) > 0.5f;
     }
 
     MonoRead ParameterReader::monoRead() const noexcept

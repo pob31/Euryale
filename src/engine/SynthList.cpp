@@ -74,6 +74,32 @@ namespace euryale
         return list;
     }
 
+    juce::PluginDescription SynthList::locate (juce::PluginDescription synth) const
+    {
+        const auto exists = [] (const juce::String& path) { return juce::File::isAbsolutePath (path) && juce::File (path).exists(); };
+
+        if (exists (synth.fileOrIdentifier))
+            return synth;
+
+        for (const auto& type : known.getTypes())
+            if (type.uniqueId == synth.uniqueId && type.name == synth.name && exists (type.fileOrIdentifier))
+                return type;
+
+        // From the other system's path too, whatever its separators.
+        const auto name = synth.fileOrIdentifier.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false);
+        juce::VST3PluginFormat format;
+
+        if (name.isNotEmpty())
+            for (const auto& path : format.searchPathsForPlugins (format.getDefaultLocationsToSearch(), true, false))
+                if (juce::File (path).getFileName().equalsIgnoreCase (name))
+                {
+                    synth.fileOrIdentifier = path;
+                    break;
+                }
+
+        return synth;
+    }
+
     juce::String SynthList::progress() const
     {
         return isScanning() ? "Looking into " + juce::String (asked - waiting + 1) + " of " + juce::String (asked) : juce::String();

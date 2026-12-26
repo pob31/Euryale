@@ -74,6 +74,9 @@ namespace euryale
         HostedEngine::State slotState (int slot) const noexcept { return engine.state (slot); }
         bool isMpe() const noexcept                             { return mpeSeen.load(); }
 
+        /** What this session needs and this version does not know, or nothing. */
+        juce::String unknownEngine() const;
+
         //==============================================================================
         const juce::String getName() const override;
 
@@ -118,10 +121,12 @@ namespace euryale
         const std::unique_ptr<Coordinator> coordinator = std::make_unique<Coordinator>();
         SynthRack synths;
         std::unique_ptr<SynthList> known;
+        std::unique_ptr<juce::XmlElement> foreign;      // an engine of a later version, kept as it was
 
         // The audio thread's own.
         std::array<MidiEvent, 2048> events {};
         std::array<bool, outputChannels> usable {};
+        bool reseeding = false;
 
         std::atomic<int> slotCount { 8 };
         std::array<std::atomic<int>, outputChannels> pitches;

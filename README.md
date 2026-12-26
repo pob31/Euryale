@@ -4,7 +4,7 @@ Euryale, the gorgon who wailed: a plugin that hosts a synth and gives every note
 
 It loads several copies of one synth, sends each note to its own copy, and gives each copy its own output channel. A spatialiser such as [WFS-DIY](https://github.com/pob31/WFS-DIY) can then place every note as a separate source.
 
-**Status:** early. It loads a VST3 synth in 8 or 16 copies and plays each note on its own output. Sessions saved now may not open in later versions. See the [requirements](<docs/Euryale per-note spatial synth host PRD.md>) and the [phase 1 plan](<docs/Euryale devplan phase 1.md>).
+**Status:** early. It loads a VST3 synth in 8 or 16 copies and plays each note on its own output. See the [requirements](<docs/Euryale per-note spatial synth host PRD.md>) and the [phase 1 plan](<docs/Euryale devplan phase 1.md>).
 
 | Plugin | Outputs |
 | --- | --- |

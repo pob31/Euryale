@@ -80,6 +80,10 @@ namespace euryale
         void setSlotCount (int count);
         int slotCount() const noexcept              { return wantedSlots; }
 
+        /** Tries again to load a synth that was missing. */
+        void retry();
+        bool hasFailed() const noexcept             { return error.isNotEmpty(); }
+
         /** Gives every copy the master's state. */
         void syncAll();
 
@@ -98,6 +102,10 @@ namespace euryale
         //==============================================================================
         juce::AudioProcessor* master() const noexcept;
         bool isBusy() const noexcept;
+
+        /** For a render that can wait, from any thread: blocks until the copies are ready, or for
+            `atMostMs`. Whether they are. */
+        bool waitUntilReady (int atMostMs);
         juce::String name() const                   { return wanted.has_value() ? wanted->description.name : juce::String(); }
 
         /** In words, for the window: what is happening, or what went wrong. */
@@ -163,6 +171,8 @@ namespace euryale
         juce::AudioProcessor* listenedTo = nullptr;
         std::map<int, float> turnedSince;           // since `given` was read: for copies still away
         bool editing = false, closing = false, untold = false;
+        std::atomic<bool> busy { false };           // isBusy(), for other threads
+        std::atomic<int> toPrepare { 0 };           // prepare() calls the message thread has yet to finish
 
         std::uint32_t lastBlocks = 0;
         juce::uint32 lastBlockTime = 0;

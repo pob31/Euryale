@@ -290,9 +290,8 @@ What came up:
 
 - **A copy is warmed by the message thread, not the audio thread.** Reaper does not call a plugin while it is not the active application, so a session opened and bounced came out silent, one time in fourteen. The states are four again.
 - Copies that are only prepared again, as before many bounces, play on at once.
-- A first form of the saved state is in already, so that sessions can be tried. It is version 0, and 1.6 may change it.
+- A first form of the saved state is in already, so that sessions can be tried. It was version 0; 1.6 has settled it.
 - The settings are host parameters from the start, since their identifiers are fixed once a session has them.
-- **Open:** a session that is opened and bounced before its synth has loaded still starts silent. That is 1.6's.
 
 **[ears]** To do by hand: load each synth with “Choose a synth”, edit it, press “Sync all”, and play into WFS-DIY.
 
@@ -330,6 +329,14 @@ What was saved comes back, everywhere.
 - Automatable layout, options, seed and “reseed”.
 
 **Gate:** save and reopen in Reaper and Live on Windows and Mac, as VST3 and as AU, and in Logic if available, gives the same sound and the same shuffle. Saving without the synth installed, then reinstalling it, loses nothing. `pluginval` and `auval` pass.
+
+**Works in Reaper on Windows, 2026-12-26.** Live, the Mac and the author's own sessions remain.
+
+- The saved state is version 1, described above `getStateInformation`. An engine it does not know is kept word for word.
+- **A bounce waits.** When the host renders faster or slower than real time, the plugin holds the render until its synths are loaded, for a minute at most. In Reaper, 12 renders out of 12 started complete, asked for while Surge XT was still loading, half of them straight after opening the project.
+- In real time nothing can wait: a session that is played at once is silent until its copies are ready, about 2 s for Surge XT and 10 s for Equator2.
+- A missing synth is named, its sound is kept, and “Try again” loads it once it is installed. A session from another computer finds the synth by the list, or by its file name.
+- “Start over now” is a parameter, so a DAW can automate it, and any controller can be chosen for it. It goes back to the seed; a new order takes a new seed. That is how “reseed” was read: the author may want it otherwise.
 
 ### 1.7 Remote control · S
 

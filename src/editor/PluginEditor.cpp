@@ -187,7 +187,7 @@ namespace euryale
         sync.setTooltip ("Gives every copy the sound of the one you edit. They follow it by themselves; this is for what a synth does not tell");
         status.setColour (juce::Label::textColourId, quietText);
 
-        for (auto* child : std::initializer_list<juce::Component*> { &choose, &edit, &sync, &slotCount, &status })
+        for (auto* child : std::initializer_list<juce::Component*> { &choose, &edit, &sync, &slotCount, &status, &restart })
             addAndMakeVisible (child);
 
         // The numbers are the layouts', in the parameter's order.
@@ -205,14 +205,23 @@ namespace euryale
         addOption (id::width, { 5 }, false);
         addOption (id::chordWindow, { 5 }, false);
 
-        for (const auto* identifier : { id::whenBusy, id::samePlace, id::tailMode, id::tailTime, id::mpe, id::monoRead, id::resetOnStart })
+        for (const auto* identifier : { id::whenBusy, id::samePlace, id::tailMode, id::tailTime, id::mpe, id::monoRead, id::resetOnStart, id::resetController })
             addOption (identifier, {}, true);
 
         euryale.rack().addListener (this);
         euryale.list().addChangeListener (this);
         updateWords();
+        restart.onClick = [this]
+        {
+            // As the host's automation would: down, and up again.
+            auto* parameter = euryale.parameters().getParameter (id::reseed);
+            parameter->setValueNotifyingHost (1.0f);
+            juce::Timer::callAfterDelay (100, [safe = juce::Component::SafePointer<PluginEditor> (this), parameter] { if (safe != nullptr) parameter->setValueNotifyingHost (0.0f); });
+        };
+        restart.setTooltip ("The layout starts again from its first place, or from the seed");
+
         startTimerHz (24);
-        setSize (760, 430);
+        setSize (760, 460);
     }
 
     PluginEditor::~PluginEditor()
@@ -245,7 +254,9 @@ namespace euryale
         slotCount.setSelectedId (rack.slotCount(), juce::dontSendNotification);
 
         const auto scanning = euryale.list().progress();
-        status.setText (message.isNotEmpty() ? message : scanning.isNotEmpty() ? scanning : rack.status(), juce::dontSendNotification);
+        const auto unknown = euryale.unknownEngine();
+        status.setText (unknown.isNotEmpty() ? "This session was made with a later Euryale (" + unknown + "). Its sound is kept as it was"
+                          : message.isNotEmpty() ? message : scanning.isNotEmpty() ? scanning : rack.status(), juce::dontSendNotification);
     }
 
     void PluginEditor::timerCallback()
@@ -278,6 +289,8 @@ namespace euryale
         menu.addSeparator();
         menu.addItem (1, "Look for synths on this computer", ! euryale.list().isScanning());
         menu.addItem (2, "Open a file...");
+        if (euryale.rack().hasFailed())
+            menu.addItem (4, "Try " + euryale.rack().name() + " again");
         if (euryale.rack().name().isNotEmpty())
             menu.addItem (3, "Remove the synth");
 
@@ -294,6 +307,7 @@ namespace euryale
             if (result == 1)        { safe->message.clear(); safe->euryale.list().scan(); }
             else if (result == 2)   safe->openFile();
             else if (result == 3)   safe->euryale.rack().unload();
+            else if (result == 4)   safe->euryale.rack().retry();
             else if (result >= 100) safe->euryale.rack().load ({ synths[result - 100], {} });
         });
     }
@@ -379,6 +393,7 @@ namespace euryale
         area.removeFromTop (margin);
         auto left = area.removeFromLeft (area.getWidth() / 2).withTrimmedRight (margin / 2);
         auto right = area.withTrimmedLeft (margin / 2);
+        restart.setBounds (left.withTop (left.getBottom() - 28).withWidth (110));
 
         for (auto& option : options)
         {

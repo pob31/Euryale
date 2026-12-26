@@ -225,6 +225,13 @@ private:
             std::cout << "after Sync all:" << std::endl;
             faults += check (taken, notes, placed, static_cast<int> (notes.size()) % slots, slots, exact);
 
+            if (saved != juce::File())
+            {
+                juce::MemoryBlock state;
+                plugin.getStateInformation (state);
+                saved.replaceWithData (state.getData(), state.getSize());
+            }
+
             if (volume = findVolume(); volume != nullptr)
             {
                 plugin.rack().setEditing (true);
@@ -264,13 +271,6 @@ private:
         else if (step == 7)
         {
             std::cout << "slowest block " << juce::String (slowest.load(), 2) << " ms of " << juce::String (1000.0 * block / rate, 2) << std::endl;
-            if (saved != juce::File())
-            {
-                juce::MemoryBlock state;
-                plugin.getStateInformation (state);
-                saved.replaceWithData (state.getData(), state.getSize());
-            }
-
             std::cout << (faults == 0 ? "PASS" : "FAIL") << std::endl;
             finish (faults == 0 ? 0 : 1);
         }

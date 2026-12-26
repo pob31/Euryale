@@ -137,6 +137,11 @@ namespace euryale
             return false;
         }();
 
+        // A render that is not in real time can wait for synths that are still loading: a session
+        // opened and bounced at once must not start in silence.
+        if (isNonRealtime())
+            synths.waitUntilReady (60000);
+
         // In parts no longer than was announced, and with no more events than there is room for.
         auto next = midi.cbegin();
 
@@ -195,6 +200,12 @@ namespace euryale
             }
 
         coordinator->apply (reader.settings (slotCount.load()), engine);
+        if (const auto down = reader.reseed(); down != reseeding)
+        {
+            reseeding = down;
+            if (down) coordinator->resetLayout();
+        }
+
         coordinator->process ({ samples, playing }, { events.data(), eventCount }, engine);
         engine.render (outputs, samples, reader.monoRead(), getPlayHead());
         mpeSeen.store (coordinator->isMpe());
@@ -236,12 +247,22 @@ namespace euryale
     void PluginProcessor::changeProgramName (int, const juce::String&) {}
 
     //==============================================================================
-    /*  PROVISIONAL: stage 1.6 settles the form. Version 0 says so, and nothing promises that a
-        later Euryale reads it. */
+    /*  THE SAVED STATE, version 1:
+
+            <Euryale version="1" slots="8">
+              <Settings> every parameter </Settings>
+              <Engine type="hosted">
+                <PLUGIN .../>       the synth, as JUCE describes it
+                <State>...</State>  what the master would save, once: the copies have the same
+              </Engine>
+            </Euryale>
+
+        The Wide and the Multi-out plugins read each other's. A later version may add to it, and
+        an engine of a type unknown here is kept word for word and written back. */
     void PluginProcessor::getStateInformation (juce::MemoryBlock& destination)
     {
         juce::XmlElement state ("Euryale");
-        state.setAttribute ("version", 0);
+        state.setAttribute ("version", 1);
         state.setAttribute ("slots", synths.slotCount());
 
         if (auto settings = values.copyState().createXml())
@@ -249,12 +270,20 @@ namespace euryale
 
         if (const auto synth = synths.current())
         {
-            auto* xml = state.createNewChildElement ("Synth");
-            xml->addChildElement (synth->description.createXml().release());
-            xml->createNewChildElement ("State")->addTextElement (synth->state.toBase64Encoding());
+            auto* engineXml = state.createNewChildElement ("Engine");
+            engineXml->setAttribute ("type", "hosted");
+            engineXml->addChildElement (synth->description.createXml().release());
+            engineXml->createNewChildElement ("State")->addTextElement (synth->state.toBase64Encoding());
         }
+        else if (foreign != nullptr)
+            state.addChildElement (new juce::XmlElement (*foreign));
 
         copyXmlToBinary (state, destination);
+    }
+
+    juce::String PluginProcessor::unknownEngine() const
+    {
+        return foreign != nullptr && ! synths.current().has_value() ? foreign->getStringAttribute ("type", "unknown") : juce::String();
     }
 
     void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -272,18 +301,33 @@ namespace euryale
             synths.setSlotCount (state->getIntAttribute ("slots", 8));
             slotCount.store (synths.slotCount());
 
-            const auto* xml = state->getChildByName ("Synth");
+            const auto* xml = state->getChildByName ("Engine");
+            foreign.reset();
+
+            if (xml == nullptr)
+            {
+                synths.unload();
+                return;
+            }
+
             SynthRack::Synth synth;
 
-            if (xml != nullptr && xml->getFirstChildElement() != nullptr && synth.description.loadFromXml (*xml->getFirstChildElement()))
+            if (xml->getStringAttribute ("type") != "hosted" || xml->getFirstChildElement() == nullptr
+                 || ! synth.description.loadFromXml (*xml->getFirstChildElement()))
             {
-                if (const auto* saved = xml->getChildByName ("State"))
-                    synth.state.fromBase64Encoding (saved->getAllSubText());
-
-                synths.load (std::move (synth));
-            }
-            else
+                foreign = std::make_unique<juce::XmlElement> (*xml);
                 synths.unload();
+                return;
+            }
+
+            if (const auto* saved = xml->getChildByName ("State"))
+                synth.state.fromBase64Encoding (saved->getAllSubText());
+
+            // The tests' synths are in no folder.
+            if (synth.description.fileOrIdentifier.isNotEmpty())
+                synth.description = list().locate (synth.description);
+
+            synths.load (std::move (synth));
         };
 
         if (juce::MessageManager::getInstance()->isThisTheMessageThread())

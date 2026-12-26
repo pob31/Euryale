@@ -37,6 +37,10 @@ namespace euryale
         /** By name. */
         juce::Array<juce::PluginDescription> synths() const;
 
+        /** Where this synth is on this computer, for a session made on another: by its place, by
+            the list, or by its file name in the usual folders. As it was when it is nowhere. */
+        juce::PluginDescription locate (juce::PluginDescription synth) const;
+
         /** Looks into every VST3 of the usual folders that is new or has changed. */
         void scan();
         bool isScanning() const noexcept            { return waiting > 0; }

@@ -61,7 +61,7 @@ namespace euryale
         PluginProcessor& euryale;
         juce::String message;                   // what went wrong, until the next change
 
-        juce::TextButton choose, edit { "Edit" }, sync { "Sync all" };
+        juce::TextButton choose, edit { "Edit" }, sync { "Sync all" }, restart { "Start over" };
         juce::ComboBox slotCount;
         juce::Label status;
         std::vector<std::unique_ptr<SlotView>> slots;

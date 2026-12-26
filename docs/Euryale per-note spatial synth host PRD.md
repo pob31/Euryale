@@ -267,4 +267,4 @@ A small VST3 instrument written for this project. Each instance plays a differen
 - **Corrected assumptions:** Go.dot hosts insert effects only. Replay cannot be identical when tails are measured on the synth. A chord's first note cannot know how many will follow. The V2 question about jumps in WFS-DIY is answered.
 - **Technical changes:** two MPE member channels per instance, 16 channels always shown to the host, (L+R)/2 for the mono sum, sample offsets and `sourcesPerNote()` in the engine interface, and OSC control of the settings moved from V2 to V1.
 
-**2026-12-26**, from the spikes and the coordinator: `cut` in the engine interface, the 10 ms wait for gestures with no key held, and “same note, same place” by wanted place.
+**2026-12-26**, from the spikes and the coordinator: `cut` in the engine interface, the 10 ms wait for gestures with no key held, and “same note, same place” by wanted place. Preset changes in the hosted synth reach the copies by themselves, so “Sync all” is only for what a synth does not tell. A bounce waits for synths that are still loading.

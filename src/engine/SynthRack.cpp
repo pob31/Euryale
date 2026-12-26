@@ -110,6 +110,27 @@ namespace euryale
         changed();
     }
 
+    void SynthRack::retry()
+    {
+        if (wanted.has_value() && hasFailed())
+            load ({ wanted->description, wanted->state });
+    }
+
+    bool SynthRack::waitUntilReady (int atMostMs)
+    {
+        const auto onMessageThread = juce::MessageManager::getInstance()->isThisTheMessageThread();
+        const auto end = juce::Time::getMillisecondCounter() + static_cast<juce::uint32> (atMostMs);
+
+        while ((busy.load() || toPrepare.load() > 0) && juce::Time::getMillisecondCounter() < end)
+        {
+            // Some hosts render on the message thread: then nobody else will do the work.
+            if (onMessageThread) tick();
+            juce::Thread::sleep (5);
+        }
+
+        return ! busy.load() && toPrepare.load() == 0;
+    }
+
     void SynthRack::unload()
     {
         JUCE_ASSERT_MESSAGE_THREAD
@@ -314,13 +335,22 @@ namespace euryale
         if (juce::MessageManager::getInstance()->isThisTheMessageThread())
             again();
         else
-            juce::MessageManager::callAsync ([safe = juce::WeakReference<SynthRack> (this), again] { if (safe != nullptr) again(); });
+        {
+            ++toPrepare;
+            juce::MessageManager::callAsync ([safe = juce::WeakReference<SynthRack> (this), again]
+            {
+                if (safe == nullptr) return;
+                again();
+                --safe->toPrepare;
+            });
+        }
     }
 
     //==============================================================================
     void SynthRack::begin (int slot, Job job)
     {
         work[static_cast<std::size_t> (slot)] = { job, juce::Time::getMillisecondCounter(), 0, 0, false };
+        busy = true;
 
         if (job == Job::empty || job == Job::load || job == Job::giveState)
         {
@@ -352,7 +382,9 @@ namespace euryale
         if (synth == nullptr)
         {
             // One failure is enough: the other copies would fail the same way.
-            error = problem.isNotEmpty() ? problem : "It could not be loaded";
+            error = wanted->description.name + " could not be loaded"
+                      + (problem.isNotEmpty() ? ": " + problem : juce::String())
+                      + (given.isEmpty() ? juce::String() : juce::String (". Its sound is kept"));
             for (auto& w : work)
                 if (w.job == Job::load) w.job = Job::none;
             return;
@@ -470,6 +502,8 @@ namespace euryale
                 somethingHappened = true;
             }
         }
+
+        busy = isBusy();
 
         if (somethingHappened)
             changed();

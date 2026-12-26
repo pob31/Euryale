@@ -6,7 +6,8 @@
 Usage:   python tests/reaper/run.py <reaper> <folder of Euryale's .vst3s> <state> <output folder>
 Where:   <state> is what `euryale_play <synth.vst3> --save <state>` wrote.
 Checks:  a render, and another after the project was saved and opened again: five channels
-         sound, from the first tenth of a second on, and eleven are silent. Needs numpy.
+         sound, from the first tenth of a second on (give it a synth without a slow attack), and eleven are silent. The renders start
+         at once, with the synth still loading: a bounce must wait for it. Needs numpy.
 
 REAPER runs with settings of its own (-cfgfile): the user's are not touched. Windows only so far.
 """
@@ -60,7 +61,7 @@ def verdict(path: Path) -> tuple[bool, str]:
     peaks = abs(frames).max(axis=0)
     early = abs(frames[:rate // 10]).max(axis=0)
     playing = [i + 1 for i in range(16) if peaks[i] > 1e-3]
-    good = len(playing) == 5 and all(early[i - 1] > 1e-4 for i in playing) and (peaks < 1e-6).sum() == 11
+    good = len(playing) == 5 and all(early[i - 1] > 0.1 * peaks[i - 1] for i in playing) and (peaks < 1e-6).sum() == 11
     return good, f"channels {playing}, in the first tenth {[round(float(20 * numpy.log10(early[i - 1] + 1e-9)), 1) for i in playing]} dB"
 
 

@@ -497,7 +497,9 @@ TEST_CASE ("rack: a synth that will not load says so, and its saved sound is kep
     Host host { Variant::wide, failing };
     host.plugin.rack().load ({ synth.description, synth.state });
     host.run (0.3);
-    CHECK (host.plugin.rack().status() == "It is not on this computer");
+    CHECK (host.plugin.rack().hasFailed());
+    CHECK (host.plugin.rack().status().contains ("It is not on this computer"));
+    CHECK (host.plugin.rack().status().contains ("kept"));
 
     juce::MemoryBlock saved, again;
     host.plugin.getStateInformation (saved);
@@ -544,6 +546,166 @@ TEST_CASE ("state: settings, slots and the synth's sound come back, in either pl
     int playing = 0;
     for (int slot = 0; slot < 16; ++slot) playing += host.plays (slot, 64) ? 1 : 0;
     CHECK (playing == 1);
+}
+
+TEST_CASE ("state: a synth installed later is loaded with the sound that was kept")
+{
+    juce::MemoryBlock saved;
+    {
+        Host host;
+        host.load();
+        host.master().setTranspose (4);
+        host.plugin.getStateInformation (saved);
+    }
+
+    static bool installed;
+    installed = false;
+    Host host { Variant::wide, [] (const juce::PluginDescription&, double, int, juce::String&) -> std::unique_ptr<juce::AudioProcessor>
+                               { return installed ? std::make_unique<TestSynth>() : nullptr; } };
+    host.plugin.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    host.run (0.3);
+    REQUIRE (host.plugin.rack().hasFailed());
+
+    // Saved without it, and opened again: nothing lost.
+    juce::MemoryBlock without;
+    host.plugin.getStateInformation (without);
+    CHECK (without == saved);
+
+    installed = true;
+    host.plugin.rack().retry();
+    host.untilReady();
+    CHECK_FALSE (host.plugin.rack().hasFailed());
+    CHECK (host.master().getTranspose() == 4);
+}
+
+TEST_CASE ("state: the engine of a later version is kept word for word")
+{
+    juce::XmlElement later ("Euryale");
+    later.setAttribute ("version", 7);
+    later.setAttribute ("slots", 16);
+    auto* engineXml = later.createNewChildElement ("Engine");
+    engineXml->setAttribute ("type", "built-in");
+    engineXml->createNewChildElement ("Oscillator")->setAttribute ("shape", "saw");
+    juce::MemoryBlock saved, again;
+    juce::AudioProcessor::copyXmlToBinary (later, saved);
+
+    Host host;
+    host.load();
+    host.plugin.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    host.untilReady();
+    CHECK (host.plugin.unknownEngine() == "built-in");
+    CHECK (host.plugin.rack().slotCount() == 16);
+
+    host.plugin.getStateInformation (again);
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (again.getData(), static_cast<int> (again.getSize()));
+    REQUIRE (xml != nullptr);
+    REQUIRE (xml->getChildByName ("Engine") != nullptr);
+    CHECK (xml->getChildByName ("Engine")->isEquivalentTo (engineXml, false));
+
+    // Another synth chosen replaces it.
+    host.load();
+    CHECK (host.plugin.unknownEngine().isEmpty());
+}
+
+TEST_CASE ("state: nonsense changes nothing")
+{
+    Host host;
+    host.load();
+    juce::MemoryBlock before, after;
+    host.plugin.getStateInformation (before);
+    host.plugin.setStateInformation ("nonsense", 8);
+    host.plugin.setStateInformation (nullptr, 0);
+    host.run (0.1);
+    host.plugin.getStateInformation (after);
+    CHECK (before == after);
+}
+
+TEST_CASE ("bounce: a render waits for synths that are still loading, on either thread")
+{
+    juce::MemoryBlock saved;
+    {
+        Host host;
+        host.load();
+        host.master().setTranspose (4);
+        host.plugin.getStateInformation (saved);
+    }
+
+    for (const auto fromAnotherThread : { false, true })
+    {
+        Host host;
+        host.plugin.setNonRealtime (true);
+        host.plugin.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+        juce::AudioBuffer<float> audio (16, 4800);
+        juce::MidiBuffer midi { on (60) };
+        std::atomic<bool> done { false };
+
+        if (fromAnotherThread)
+        {
+            std::thread render ([&] { host.plugin.processBlock (audio, midi); done = true; });
+            while (! done) { host.plugin.rack().tick(); juce::Thread::sleep (2); }
+            render.join();
+        }
+        else
+            host.plugin.processBlock (audio, midi);     // no tick() by us: it has to do it itself
+
+        CHECK (audio.getMagnitude (0, 0, 480) > 0.05f);
+        CHECK (TestSynth::overlaps == 0);
+    }
+}
+
+TEST_CASE ("layout: starts over by automation and by a controller")
+{
+    Host host;
+    host.load();
+    host.set (id::tailMode, 1.0f);
+    host.set (id::tailTime, 0.0f);
+    host.set (id::resetController, 20.0f);
+
+    const auto slotOf = [&host] (int pitch)
+    {
+        host.run (0.02, { on (pitch) });
+        int slot = -1;
+        for (int i = 0; i < 16; ++i) if (host.plugin.pitchIn (i) == pitch) slot = i;
+        host.run (0.02, { off (pitch) });
+        return slot;
+    };
+
+    CHECK (slotOf (60) == 0);
+    CHECK (slotOf (61) == 1);
+    host.set (id::reseed, 1.0f);
+    CHECK (slotOf (62) == 0);
+    CHECK (slotOf (63) == 1);           // held down, it does so once
+    host.set (id::reseed, 0.0f);
+    CHECK (slotOf (64) == 2);
+    host.run (0.02, { juce::MidiMessage::controllerEvent (1, 20, 127) });
+    CHECK (slotOf (65) == 0);
+}
+
+TEST_CASE ("list: a synth is found again when its path is another computer's")
+{
+    const juce::TemporaryFile storage (".xml");
+    juce::PluginDescription here;
+    here.name = "Some Synth";
+    here.pluginFormatName = "VST3";
+    here.uniqueId = 1234;
+    here.isInstrument = true;
+    here.fileOrIdentifier = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getFullPathName();   // a file that is there
+
+    {
+        juce::KnownPluginList list;
+        list.addType (here);
+        REQUIRE (list.createXml()->writeTo (storage.getFile()));
+    }
+
+    const SynthList list { storage.getFile(), juce::File() };
+    auto there = here;
+    there.fileOrIdentifier = "/Library/Audio/Plug-Ins/VST3/Some Synth.vst3";
+    CHECK (list.locate (there).fileOrIdentifier == here.fileOrIdentifier);
+
+    there.uniqueId = 99;
+    there.name = "Another";
+    there.fileOrIdentifier = "C:\\nowhere\\No Such Synth 8431.vst3";
+    CHECK (list.locate (there).fileOrIdentifier == there.fileOrIdentifier);
 }
 
 TEST_CASE ("mpe: a copy's notes take two channels by turns, each with its own bend")
