@@ -16,7 +16,19 @@
 
 #pragma once
 
+#include "Parameters.h"
+
+#include <engine/HostedEngine.h>
+#include <engine/SynthList.h>
+#include <engine/SynthRack.h>
+
+#include <coordinator/Coordinator.h>
+
 #include <juce_audio_processors/juce_audio_processors.h>
+
+#include <array>
+#include <atomic>
+#include <memory>
 
 namespace euryale
 {
@@ -29,18 +41,40 @@ namespace euryale
 
     /** What the host always sees. The slot count decides how many copies of the synth load,
         never how many channels there are, so changing it asks nothing of the host. */
-    inline constexpr int outputChannels = 16;
+    inline constexpr int outputChannels = HostedEngine::capacity;
 
-    /*  STAGE 1.0: AN EMPTY PLUGIN. It loads, shows its 16 channels and is silent. Multi-out has
-        16 mono buses because Live and Reaper carry them one by one, each in the centre
-        (docs/spikes/1.2-buses.md). */
-    class PluginProcessor final : public juce::AudioProcessor
+    /*  THE PLUGIN: MIDI to the coordinator, its commands to the hosted engine, one channel a slot
+        to the host. It decides nothing itself.
+
+        Multi-out has 16 mono buses because Live and Reaper carry them one by one, each in the
+        centre (docs/spikes/1.2-buses.md). */
+    class PluginProcessor final : public juce::AudioProcessor,
+                                  private Coordinator::Observer,
+                                  private SynthRack::Listener
     {
     public:
-        explicit PluginProcessor (Variant variantToUse);
+        /** The factory is the tests': see SynthRack. */
+        explicit PluginProcessor (Variant variantToUse, SynthRack::Factory factory = {});
+        ~PluginProcessor() override;
 
-        Variant variant() const noexcept { return kind; }
+        Variant variant() const noexcept                        { return kind; }
 
+        //==============================================================================
+        // For the editor, on the message thread.
+
+        SynthRack& rack() noexcept                              { return synths; }
+        SynthList& list();
+        juce::AudioProcessorValueTreeState& parameters() noexcept { return values; }
+
+        void setSlotCount (int count);
+
+        /** The pitch sounding in a slot, or -1. */
+        int pitchIn (int slot) const noexcept                   { return pitches[static_cast<std::size_t> (slot)].load(); }
+        float takeLevel (int slot) noexcept                     { return engine.takeLevel (slot); }
+        HostedEngine::State slotState (int slot) const noexcept { return engine.state (slot); }
+        bool isMpe() const noexcept                             { return mpeSeen.load(); }
+
+        //==============================================================================
         const juce::String getName() const override;
 
         bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
@@ -70,8 +104,30 @@ namespace euryale
     private:
         static BusesProperties busesFor (Variant variantToUse);
 
-        const Variant kind;
+        void placed (const Coordinator::Placement& placement) noexcept override;
+        void freed (NoteId note, int slot, Time time) noexcept override;
+        void rackChanged() override;
 
+        void processPart (const std::array<float*, outputChannels>& outputs, int samples, std::size_t eventCount, bool playing) noexcept;
+
+        const Variant kind;
+        juce::AudioProcessorValueTreeState values;
+        const ParameterReader reader;
+
+        HostedEngine engine;
+        const std::unique_ptr<Coordinator> coordinator = std::make_unique<Coordinator>();
+        SynthRack synths;
+        std::unique_ptr<SynthList> known;
+
+        // The audio thread's own.
+        std::array<MidiEvent, 2048> events {};
+        std::array<bool, outputChannels> usable {};
+
+        std::atomic<int> slotCount { 8 };
+        std::array<std::atomic<int>, outputChannels> pitches;
+        std::atomic<bool> mpeSeen { false };
+
+        JUCE_DECLARE_WEAK_REFERENCEABLE (PluginProcessor)
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginProcessor)
     };
 }

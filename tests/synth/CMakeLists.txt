@@ -27,7 +27,7 @@ juce_add_plugin(euryale_testsynth
     COPY_PLUGIN_AFTER_BUILD     FALSE
     VST3_CATEGORIES             Instrument)
 
-target_sources(euryale_testsynth PRIVATE TestSynth.cpp)
+target_sources(euryale_testsynth PRIVATE TestSynth.cpp TestSynth.h)
 target_link_libraries(euryale_testsynth
     PRIVATE
         juce::juce_audio_processors

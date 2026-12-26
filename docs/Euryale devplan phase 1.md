@@ -149,11 +149,11 @@ docs/spikes/       their results
 
 ### The detach rule
 
-The message thread never touches an instance the audio thread may be running. Each slot is in one of five states:
+The message thread never touches an instance the audio thread may be running. Each slot is in one of four states:
 
-`live → fading out → detached → warming → fading in → live`
+`live → fading out → detached → fading in → live`
 
-Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. A *warming* copy runs on the audio thread with its output thrown away, until it has taken its state and is quiet: some synths take a state only while processing. When the host has stopped calling the plugin there is no one to announce it, so that case needs its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
+Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. While it has the copy it also runs it, unheard, until it has taken its state and is quiet: some synths take a state only while processing, and the host may not be calling. When the host has stopped calling there is no one to announce *detached*, so that case has its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
 
 ### Real-time
 
@@ -199,7 +199,7 @@ It must answer:
 
 **Passed, 2026-12-25,** for [Surge XT and Equator2](spikes/1.1-cloning.md). What changes in the plan:
 
-- A copy runs unheard after a state copy: *warming*, in the detach rule.
+- A copy runs unheard after a state copy: see the detach rule.
 - A synth can load its preset in the background, so nothing is copied or saved from a master that has not settled. 1.4 needs a “settled” test: a state that has stopped changing.
 - RPNs, MPE configuration included, go out one message per block. This is the coordinator's work, in 1.3.
 - CPU is no problem: 16 copies of Surge XT with a note each take a fifth of one core on the laptop. Spreading over cores leaves the plan.
@@ -278,6 +278,23 @@ Euryale makes sound: one synth, 8 copies, in Reaper through the Wide version.
 - A plain interface: synth name, Edit, layout, slot lights.
 
 **Gate:** Surge XT and Equator2 play chords across 8 outputs into WFS-DIY, one source per note. **[ears]** Everything after this is refinement, so this is the time to question the design.
+
+**Works on Windows, 2026-12-26; the gate waits for the author's ears.** Everything the gate asks for that a machine can check has passed:
+
+- Surge XT and Equator2, 8 copies each, play a five-note chord through the whole plugin, one note a channel, before and after “Sync all”. Surge XT takes about 2 s to load, Equator2 about 10 s and 6 GB.
+- Euryale Wide and Multi-out with Surge XT in Reaper: 16 renders out of 16 right from the first sample, half of them after saving and reopening the project.
+- `tests/play` is a host without a DAW, for any synth; CI runs it on the test synth, a real VST3. `tests/reaper` repeats the Reaper check without a hand on the mouse.
+- Two threads work at once in a test for six seconds, and the synths themselves witness that none was touched while it ran.
+
+What came up:
+
+- **A copy is warmed by the message thread, not the audio thread.** Reaper does not call a plugin while it is not the active application, so a session opened and bounced came out silent, one time in fourteen. The states are four again.
+- Copies that are only prepared again, as before many bounces, play on at once.
+- A first form of the saved state is in already, so that sessions can be tried. It is version 0, and 1.6 may change it.
+- The settings are host parameters from the start, since their identifiers are fixed once a session has them.
+- **Open:** a session that is opened and bounced before its synth has loaded still starts silent. That is 1.6's.
+
+**[ears]** To do by hand: load each synth with “Choose a synth”, edit it, press “Sync all”, and play into WFS-DIY.
 
 ### 1.5 One synth, many copies · M
 

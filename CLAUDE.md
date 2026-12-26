@@ -24,11 +24,11 @@ The three sections below are copied word for word from those documents, and are 
 
 ### The detach rule
 
-The message thread never touches an instance the audio thread may be running. Each slot is in one of five states:
+The message thread never touches an instance the audio thread may be running. Each slot is in one of four states:
 
-`live → fading out → detached → warming → fading in → live`
+`live → fading out → detached → fading in → live`
 
-Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. A *warming* copy runs on the audio thread with its output thrown away, until it has taken its state and is quiet: some synths take a state only while processing. When the host has stopped calling the plugin there is no one to announce it, so that case needs its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
+Only the audio thread leaves *live* and announces *detached*. Only then may the message thread copy state, prepare or unload. While it has the copy it also runs it, unheard, until it has taken its state and is quiet: some synths take a state only while processing, and the host may not be calling. When the host has stopped calling there is no one to announce *detached*, so that case has its own handover and its own test. The allocator gives no note to a slot that is not live. Loading, preset changes, “Sync all” and slot count changes all use this one path.
 
 ## Working here
 

@@ -16,22 +16,60 @@
 
 #pragma once
 
+#include <plugin/PluginProcessor.h>
+
 #include <juce_audio_processors/juce_audio_processors.h>
+
+#include <memory>
+#include <vector>
 
 namespace euryale
 {
-    class PluginProcessor;
+    /*  THE ONE SCREEN, plain for now (stage 1.8 finishes it): the synth and its window, a row of
+        slots, the layout with the options it uses, and what happens when slots run out.
 
-    /** The one screen. For now it says which plugin this is. */
-    class PluginEditor final : public juce::AudioProcessorEditor
+        Colour never says something alone: each slot also says its state in a word. */
+    class PluginEditor final : public juce::AudioProcessorEditor,
+                               private SynthRack::Listener,
+                               private juce::ChangeListener,
+                               private juce::Timer
     {
     public:
         explicit PluginEditor (PluginProcessor& processorToEdit);
+        ~PluginEditor() override;
 
         void paint (juce::Graphics& g) override;
+        void resized() override;
 
     private:
-        const juce::String title;
+        class SlotView;
+        class SynthWindow;
+        struct Option;
+
+        void rackChanged() override;
+        void masterAboutToGo() override;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override;
+        void timerCallback() override;
+
+        void chooseSynth();
+        void openFile();
+        void showSynthWindow();
+        void updateWords();
+        void addOption (const char* identifier, std::vector<int> layouts, bool general);
+
+        PluginProcessor& euryale;
+        juce::String message;                   // what went wrong, until the next change
+
+        juce::TextButton choose, edit { "Edit" }, sync { "Sync all" };
+        juce::ComboBox slotCount;
+        juce::Label status;
+        std::vector<std::unique_ptr<SlotView>> slots;
+        std::vector<std::unique_ptr<Option>> options;
+        juce::Component* tailTime = nullptr;    // one of the options
+        int shownLayout = -1;
+
+        std::unique_ptr<juce::FileChooser> chooser;
+        std::unique_ptr<SynthWindow> window;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginEditor)
     };

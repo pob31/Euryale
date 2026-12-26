@@ -22,4 +22,7 @@ namespace euryaletest
 {
     /*  The locale the runner applied, as spelled on its command line. In TestMain.cpp. */
     const std::string& appliedLocaleName();
+
+    /** How many times this thread has asked for memory. Counted in TestMain.cpp. */
+    int allocationsSoFar() noexcept;
 }

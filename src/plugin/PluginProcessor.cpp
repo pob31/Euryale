@@ -33,15 +33,49 @@ namespace euryale
         return buses;
     }
 
-    PluginProcessor::PluginProcessor (Variant variantToUse)
+    PluginProcessor::PluginProcessor (Variant variantToUse, SynthRack::Factory factory)
         : juce::AudioProcessor (busesFor (variantToUse)),
-          kind (variantToUse)
+          kind (variantToUse),
+          values (*this, nullptr, "Settings", createParameters()),
+          reader (values),
+          synths (engine, std::move (factory))
     {
+        for (auto& pitch : pitches)
+            pitch.store (-1);
+
+        coordinator->setObserver (this);
+
+        // Every slot starts empty.
+        for (int slot = 0; slot < outputChannels; ++slot)
+            coordinator->setAvailable (slot, false, engine);
+
+        synths.addListener (this);
+        synths.run();
+    }
+
+    PluginProcessor::~PluginProcessor()
+    {
+        synths.removeListener (this);
     }
 
     const juce::String PluginProcessor::getName() const
     {
         return kind == Variant::wide ? "Euryale Wide" : "Euryale Multi-out";
+    }
+
+    SynthList& PluginProcessor::list()
+    {
+        if (known == nullptr)
+            known = std::make_unique<SynthList>();
+
+        return *known;
+    }
+
+    void PluginProcessor::setSlotCount (int count)
+    {
+        synths.setSlotCount (count);
+        slotCount.store (synths.slotCount());
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     }
 
     //==============================================================================
@@ -67,13 +101,122 @@ namespace euryale
         return true;
     }
 
-    void PluginProcessor::prepareToPlay (double, int) {}
+    void PluginProcessor::prepareToPlay (double sampleRate, int maximumBlockSize)
+    {
+        coordinator->prepare (sampleRate);
+        synths.prepare (sampleRate, maximumBlockSize);
+
+        for (auto& pitch : pitches)
+            pitch.store (-1);
+    }
+
     void PluginProcessor::releaseResources() {}
 
     void PluginProcessor::processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi)
     {
-        audio.clear();
+        const juce::ScopedNoDenormals noDenormals;
+        const auto total = audio.getNumSamples();
+
+        // A slot by its bus: a host that switches one off moves every channel after it.
+        std::array<float*, outputChannels> outputs {};
+
+        for (int slot = 0; slot < outputChannels; ++slot)
+        {
+            const auto index = kind == Variant::wide ? slot
+                             : getChannelCountOfBus (false, slot) > 0 ? getChannelIndexInProcessBlockBuffer (false, slot, 0) : -1;
+
+            if (index >= 0 && index < audio.getNumChannels())
+                outputs[static_cast<std::size_t> (slot)] = audio.getWritePointer (index);
+        }
+
+        const auto playing = [this]
+        {
+            if (auto* playHead = getPlayHead())
+                if (const auto position = playHead->getPosition())
+                    return position->getIsPlaying();
+            return false;
+        }();
+
+        // In parts no longer than was announced, and with no more events than there is room for.
+        auto next = midi.cbegin();
+
+        for (int start = 0; start < total;)
+        {
+            auto samples = std::min (total - start, engine.maximumBlock());
+            std::size_t count = 0;
+
+            for (; next != midi.cend() && (*next).samplePosition < start + samples; ++next)
+            {
+                const auto message = *next;
+
+                if (message.numBytes < 1 || message.numBytes > 3 || message.data[0] < 0x80 || message.data[0] >= 0xf0)
+                    continue;
+
+                if (count == events.size())
+                {
+                    if (message.samplePosition > start)
+                    {
+                        samples = message.samplePosition - start;
+                        break;
+                    }
+
+                    continue;       // two thousand messages at one sample: nobody plays that
+                }
+
+                events[count++] = { std::max (0, message.samplePosition - start), message.data[0],
+                                    static_cast<std::uint8_t> (message.numBytes > 1 ? message.data[1] : 0),
+                                    static_cast<std::uint8_t> (message.numBytes > 2 ? message.data[2] : 0) };
+            }
+
+            // Those at the sample where this part now ends belong to the next one.
+            while (count > 0 && events[count - 1].offset >= samples)
+                --count;
+
+            processPart (outputs, samples, count, playing);
+
+            for (auto& output : outputs)
+                if (output != nullptr) output += samples;
+
+            start += samples;
+        }
+
         midi.clear();
+    }
+
+    void PluginProcessor::processPart (const std::array<float*, outputChannels>& outputs, int samples, std::size_t eventCount, bool playing) noexcept
+    {
+        engine.beginBlock (samples, coordinator->isMpe());
+
+        for (int slot = 0; slot < outputChannels; ++slot)
+            if (auto& known_ = usable[static_cast<std::size_t> (slot)]; known_ != engine.isUsable (slot))
+            {
+                known_ = ! known_;
+                coordinator->setAvailable (slot, known_, engine);
+            }
+
+        coordinator->apply (reader.settings (slotCount.load()), engine);
+        coordinator->process ({ samples, playing }, { events.data(), eventCount }, engine);
+        engine.render (outputs, samples, reader.monoRead(), getPlayHead());
+        mpeSeen.store (coordinator->isMpe());
+    }
+
+    //==============================================================================
+    void PluginProcessor::placed (const Coordinator::Placement& placement) noexcept
+    {
+        if (placement.slot < outputChannels)
+            pitches[static_cast<std::size_t> (placement.slot)].store (placement.pitch);
+    }
+
+    void PluginProcessor::freed (NoteId, int slot, Time) noexcept
+    {
+        if (slot < outputChannels)
+            pitches[static_cast<std::size_t> (slot)].store (-1);
+    }
+
+    void PluginProcessor::rackChanged()
+    {
+        if (const auto latency = synths.latency(); latency != getLatencySamples())
+            setLatencySamples (latency);
     }
 
     //==============================================================================
@@ -92,7 +235,60 @@ namespace euryale
     const juce::String PluginProcessor::getProgramName (int)        { return {}; }
     void PluginProcessor::changeProgramName (int, const juce::String&) {}
 
-    // Nothing to save yet: the versioned state is stage 1.6's.
-    void PluginProcessor::getStateInformation (juce::MemoryBlock&)  {}
-    void PluginProcessor::setStateInformation (const void*, int)    {}
+    //==============================================================================
+    /*  PROVISIONAL: stage 1.6 settles the form. Version 0 says so, and nothing promises that a
+        later Euryale reads it. */
+    void PluginProcessor::getStateInformation (juce::MemoryBlock& destination)
+    {
+        juce::XmlElement state ("Euryale");
+        state.setAttribute ("version", 0);
+        state.setAttribute ("slots", synths.slotCount());
+
+        if (auto settings = values.copyState().createXml())
+            state.addChildElement (settings.release());
+
+        if (const auto synth = synths.current())
+        {
+            auto* xml = state.createNewChildElement ("Synth");
+            xml->addChildElement (synth->description.createXml().release());
+            xml->createNewChildElement ("State")->addTextElement (synth->state.toBase64Encoding());
+        }
+
+        copyXmlToBinary (state, destination);
+    }
+
+    void PluginProcessor::setStateInformation (const void* data, int sizeInBytes)
+    {
+        const std::shared_ptr<juce::XmlElement> state { getXmlFromBinary (data, sizeInBytes) };
+
+        if (state == nullptr || ! state->hasTagName ("Euryale"))
+            return;
+
+        if (const auto* settings = state->getChildByName (values.state.getType()))
+            values.replaceState (juce::ValueTree::fromXml (*settings));
+
+        const auto loadSynth = [this, state]
+        {
+            synths.setSlotCount (state->getIntAttribute ("slots", 8));
+            slotCount.store (synths.slotCount());
+
+            const auto* xml = state->getChildByName ("Synth");
+            SynthRack::Synth synth;
+
+            if (xml != nullptr && xml->getFirstChildElement() != nullptr && synth.description.loadFromXml (*xml->getFirstChildElement()))
+            {
+                if (const auto* saved = xml->getChildByName ("State"))
+                    synth.state.fromBase64Encoding (saved->getAllSubText());
+
+                synths.load (std::move (synth));
+            }
+            else
+                synths.unload();
+        };
+
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+            loadSynth();
+        else
+            juce::MessageManager::callAsync ([safe = juce::WeakReference<PluginProcessor> (this), loadSynth] { if (safe != nullptr) loadSynth(); });
+    }
 }

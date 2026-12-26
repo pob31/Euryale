@@ -1,0 +1,314 @@
+/*
+    This file is part of Euryale — https://github.com/pob31/Euryale
+
+    Copyright (C) 2026 Pierre-Olivier Boulant
+
+    Euryale is free software: you can redistribute it and/or modify it under the
+    terms of the GNU General Public License as published by the Free Software
+    Foundation, either version 3 of the License, or (at your option) any later
+    version. Euryale is distributed in the hope that it will be useful, but
+    WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+    or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
+    (LICENSE, at the repository root) for more details.
+
+    SPDX-License-Identifier: GPL-3.0-or-later
+*/
+
+/*  euryale_play <synth.vst3> [--slots N] [--notes 48,52,55,60] [--write file.wav] [--save state]
+                 [--picture file.png] [--exact]
+
+    A host without a DAW, for the whole plugin with a real synth: scans the file through the
+    scanner, loads it, and from a thread of its own plays the notes one after the other in real
+    time, holds them, copies the master's state to all ("Sync all"), and plays them again. Says
+    what arrived on each channel, and fails when a note is missing or is where it should not be.
+
+    --save writes the plugin's state, as a session would hold it; --picture its window, during
+    the chord.
+    --exact also checks each channel's place and pitch: for the test synth, which plays what it is told. */
+
+#include <plugin/PluginProcessor.h>
+
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <iostream>
+#include <thread>
+#include <vector>
+
+namespace
+{
+    constexpr double rate = 48000.0;
+    constexpr int block = 256;
+
+    juce::String decibels (float gain) { return gain < 1.0e-5f ? juce::String ("-") : juce::String (juce::Decibels::gainToDecibels (gain), 1); }
+
+    double amount (const float* samples, int count, double frequency)
+    {
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto angle = juce::MathConstants<double>::twoPi * frequency * i / rate;
+            re += static_cast<double> (samples[i]) * std::cos (angle);
+            im += static_cast<double> (samples[i]) * std::sin (angle);
+        }
+        return 2.0 * std::hypot (re, im) / count;
+    }
+
+    /** Plays the notes a quarter of a second apart, holds them, lets them go. */
+    juce::AudioBuffer<float> play (euryale::PluginProcessor& plugin, const std::vector<int>& notes, std::atomic<double>& slowest, std::array<int, 16>& placed)
+    {
+        const auto quarter = static_cast<int> (rate / 4) / block;
+        const auto count = static_cast<int> (notes.size());
+        const auto held = (count + 4) * quarter, total = held + 8 * quarter;
+        juce::AudioBuffer<float> all (16, total * block), audio (16, block);
+
+        for (int b = 0; b < total; ++b)
+        {
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            juce::MidiBuffer midi;
+            if (b % quarter == 0 && b / quarter < count) midi.addEvent (juce::MidiMessage::noteOn (1, notes[static_cast<std::size_t> (b / quarter)], 0.8f), 0);
+            if (b == held) for (const auto note : notes) midi.addEvent (juce::MidiMessage::noteOff (1, note), 0);
+            plugin.processBlock (audio, midi);
+            if (b == held - quarter)
+                for (int slot = 0; slot < 16; ++slot) placed[static_cast<std::size_t> (slot)] = plugin.pitchIn (slot);
+            for (int channel = 0; channel < 16; ++channel) all.copyFrom (channel, b * block, audio, channel, 0, block);
+
+            const auto took = juce::Time::getMillisecondCounterHiRes() - start;
+            slowest = std::max (slowest.load(), took);
+            juce::Thread::sleep (juce::jlimit (0, 5, static_cast<int> (1000.0 * block / rate - took)));
+        }
+
+        return all;
+    }
+
+    /** The plugin says where each note is: all of them, and heard there. (Twice when an earlier
+        one of the same pitch still rings.) Slots without
+        a note are silent, or end the tail of an earlier one. In the exact form notes are also on
+        slots `first`, `first` + 1 and so on, the layout being a plain sequence. */
+    int check (const juce::AudioBuffer<float>& audio, const std::vector<int>& notes, const std::array<int, 16>& placed, int first, int slots, bool exact)
+    {
+        const auto quarter = static_cast<int> (rate / 4) / block * block;
+        const auto from = static_cast<int> (notes.size()) * quarter, length = 2 * quarter;
+        int faults = 0;
+
+        for (int channel = 0; channel < 16; ++channel)
+        {
+            const auto note = placed[static_cast<std::size_t> (channel)];
+            int expected = -1;
+            for (int i = 0; i < static_cast<int> (notes.size()); ++i)
+                if ((first + i) % slots == channel) expected = notes[static_cast<std::size_t> (i)];
+
+            const auto peak = audio.getMagnitude (channel, from, length);
+            const auto rms = audio.getRMSLevel (channel, from, length);
+            auto good = note >= 0 ? peak > 1.0e-3f : peak < 1.0e-3f;
+            if (exact) good = good && note == expected && (note >= 0 || peak == 0.0f);
+            if (channel >= slots) good = good && peak == 0.0f;
+            juce::String heard;
+
+            if (note >= 0)
+            {
+                // Which semitone is the strongest, from an octave below to an octave above.
+                int strongest = 0;
+                double most = 0.0;
+                for (int pitch = note - 12; pitch <= note + 12; ++pitch)
+                    if (const auto a = amount (audio.getReadPointer (channel, from), length, 440.0 * std::exp2 ((pitch - 69) / 12.0)); a > most) { most = a; strongest = pitch; }
+                heard = ", strongest near " + juce::MidiMessage::getMidiNoteName (strongest, true, true, 3);
+                if (exact && strongest != note) good = false;
+            }
+
+            if (note >= 0 || ! good)
+                std::cout << "  channel " << channel + 1 << ": " << (note >= 0 ? juce::MidiMessage::getMidiNoteName (note, true, true, 3) + " expected" : juce::String ("silence expected"))
+                          << ", peak " << decibels (peak) << " dB, rms " << decibels (rms) << " dB" << heard << (good ? "" : "   <-- WRONG") << std::endl;
+            faults += good ? 0 : 1;
+        }
+
+        for (const auto note : notes)
+            if (const auto times = std::count (placed.begin(), placed.end(), note); times < 1 || (exact && times > 1))
+            {
+                std::cout << "  " << juce::MidiMessage::getMidiNoteName (note, true, true, 3) << " is in " << times << " slots   <-- WRONG" << std::endl;
+                ++faults;
+            }
+
+        return faults;
+    }
+
+    void write (const juce::File& file, const juce::AudioBuffer<float>& audio)
+    {
+        file.deleteFile();
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        juce::WavAudioFormat format;
+        if (stream != nullptr)
+            if (const auto writer = format.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (audio.getNumChannels()).withBitsPerSample (24)))
+                writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    }
+}
+
+/*  The message loop can be run once and stopped once, so the whole session is one: a small
+    sequence of steps, each waiting for something, on a timer. */
+struct Session final : private juce::Timer
+{
+    Session (juce::File synthFile, int slotsWanted, std::vector<int> notesToPlay, juce::File output, bool isExact, juce::File stateFile, juce::File pictureFile)
+        : plugin (euryale::Variant::wide), file (std::move (synthFile)), slots (slotsWanted), notes (std::move (notesToPlay)), wav (std::move (output)), exact (isExact), saved (std::move (stateFile)), picture (std::move (pictureFile)),
+          list (temporary.getFile(), euryale::SynthList::defaultScanner())
+    {
+        plugin.prepareToPlay (rate, block);
+        plugin.setSlotCount (slots);
+        host = std::thread ([this] { runHost(); });
+
+        list.inspect (file, [this] (std::optional<juce::PluginDescription> synth, const juce::String& problem)
+        {
+            if (! synth.has_value()) { std::cout << "SCAN: " << problem << std::endl; finish (1); return; }
+            std::cout << "scanned: " << synth->name << " " << synth->version << ", " << synth->manufacturerName << std::endl;
+            began = juce::Time::getMillisecondCounter();
+            plugin.rack().load ({ *synth, {} });
+            step = 1;
+        });
+
+        startTimer (20);
+    }
+
+    ~Session() override { closing = true; if (host.joinable()) host.join(); }
+
+    int result = 1;
+
+private:
+    void timerCallback() override
+    {
+        if (juce::Time::getMillisecondCounter() - started > 75000) { std::cout << "TOO LONG, at step " << step << ": " << plugin.rack().status() << std::endl; finish (1); return; }
+
+        if (step == 1 && ! plugin.rack().isBusy())
+        {
+            if (plugin.rack().master() == nullptr) { std::cout << "LOAD: " << plugin.rack().status() << std::endl; finish (1); return; }
+            std::cout << plugin.rack().status() << " after " << juce::Time::getMillisecondCounter() - began << " ms, latency " << plugin.getLatencySamples() << " samples" << std::endl;
+            began = juce::Time::getMillisecondCounter();
+            step = 2;
+        }
+        else if (step == 2 && juce::Time::getMillisecondCounter() - began > 2500)      // a preset may still be loading behind
+        {
+            if (picture != juce::File()) editor.reset (plugin.createEditorAndMakeActive());
+            toPlay = true;
+            step = 3;
+        }
+        else if (step == 3 && editor != nullptr && juce::Time::getMillisecondCounter() - began > 4300)
+        {
+            // While the chord is held.
+            const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+            picture.deleteFile();
+            if (const auto stream = picture.createOutputStream()) juce::PNGImageFormat().writeImageToStream (image, *stream);
+            editor.reset();
+        }
+        else if (step == 3 && ! toPlay)
+        {
+            std::cout << "first time:" << std::endl;
+            faults += check (taken, notes, placed, 0, slots, exact);
+            if (wav != juce::File()) write (wav, taken);
+            began = juce::Time::getMillisecondCounter();
+            plugin.rack().syncAll();
+            step = 4;
+        }
+        else if (step == 4 && ! plugin.rack().isBusy())
+        {
+            std::cout << "synced in " << juce::Time::getMillisecondCounter() - began << " ms" << std::endl;
+            toPlay = true;
+            step = 5;
+        }
+        else if (step == 5 && ! toPlay)
+        {
+            std::cout << "after Sync all:" << std::endl;
+            faults += check (taken, notes, placed, static_cast<int> (notes.size()) % slots, slots, exact);
+            std::cout << "slowest block " << juce::String (slowest.load(), 2) << " ms of " << juce::String (1000.0 * block / rate, 2) << std::endl;
+            if (saved != juce::File())
+            {
+                juce::MemoryBlock state;
+                plugin.getStateInformation (state);
+                saved.replaceWithData (state.getData(), state.getSize());
+            }
+
+            std::cout << (faults == 0 ? "PASS" : "FAIL") << std::endl;
+            finish (faults == 0 ? 0 : 1);
+        }
+    }
+
+    void finish (int code)
+    {
+        stopTimer();
+        result = code;
+        juce::MessageManager::getInstance()->stopDispatchLoop();
+    }
+
+    void runHost()
+    {
+        juce::AudioBuffer<float> audio (16, block);
+
+        while (! closing)
+        {
+            if (toPlay)
+            {
+                taken = play (plugin, notes, slowest, placed);
+                toPlay = false;
+                continue;
+            }
+
+            juce::MidiBuffer midi;
+            plugin.processBlock (audio, midi);
+            juce::Thread::sleep (static_cast<int> (1000.0 * block / rate));
+        }
+    }
+
+    juce::TemporaryFile temporary { ".xml" };
+    euryale::PluginProcessor plugin;
+    const juce::File file;
+    const int slots;
+    const std::vector<int> notes;
+    const juce::File wav;
+    const bool exact;
+    const juce::File saved, picture;
+    euryale::SynthList list;
+
+    std::thread host;
+    std::atomic<bool> closing { false }, toPlay { false };
+    std::atomic<double> slowest { 0.0 };
+    juce::AudioBuffer<float> taken;
+    std::array<int, 16> placed {};
+    std::unique_ptr<juce::AudioProcessorEditor> editor;
+
+    int step = 0, faults = 0;
+    const juce::uint32 started = juce::Time::getMillisecondCounter();
+    juce::uint32 began = 0;
+};
+
+int main (int argc, char** argv)
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    juce::File synth, wav, save, picture;
+    int slots = 8;
+    bool exact = false;
+    std::vector<int> notes { 48, 52, 55, 60, 64 };
+    const auto here = juce::File::getCurrentWorkingDirectory();
+
+    for (int i = 1; i < argc; ++i)
+    {
+        const auto argument = juce::String::fromUTF8 (argv[i]);
+        const auto next = i + 1 < argc ? juce::String::fromUTF8 (argv[i + 1]) : juce::String();
+        if (argument == "--slots")      { slots = juce::jlimit (1, 16, next.getIntValue()); ++i; }
+        else if (argument == "--write") { wav = here.getChildFile (next); ++i; }
+        else if (argument == "--save") { save = here.getChildFile (next); ++i; }
+        else if (argument == "--picture") { picture = here.getChildFile (next); ++i; }
+        else if (argument == "--exact") exact = true;
+        else if (argument == "--notes") { notes.clear(); for (const auto& n : juce::StringArray::fromTokens (next, ",", "")) notes.push_back (n.getIntValue()); ++i; }
+        else                            synth = here.getChildFile (argument);
+    }
+
+    if (synth == juce::File())
+    {
+        std::cout << "usage: euryale_play <synth.vst3> [--slots N] [--notes 48,52,...] [--write file.wav] [--save state] [--picture file.png] [--exact]" << std::endl;
+        return 2;
+    }
+
+    Session session (synth, slots, notes, wav, exact, save, picture);
+    juce::MessageManager::getInstance()->runDispatchLoop();
+    return session.result;
+}

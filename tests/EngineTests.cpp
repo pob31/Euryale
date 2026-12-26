@@ -1,0 +1,581 @@
+/*
+    This file is part of Euryale — https://github.com/pob31/Euryale
+
+    Copyright (C) 2026 Pierre-Olivier Boulant
+
+    Euryale is free software: you can redistribute it and/or modify it under the
+    terms of the GNU General Public License as published by the Free Software
+    Foundation, either version 3 of the License, or (at your option) any later
+    version. Euryale is distributed in the hope that it will be useful, but
+    WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+    or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
+    (LICENSE, at the repository root) for more details.
+
+    SPDX-License-Identifier: GPL-3.0-or-later
+*/
+
+/*  The hosted engine, the rack and the plugin around them, with the test synth built in instead
+    of loaded: each copy can be held in the hand. The host is this file: it calls processBlock
+    and the rack's tick() by turns, or from two threads. */
+
+#include <doctest/doctest.h>
+
+#include "TestSupport.h"
+#include "synth/TestSynth.h"
+
+#include <plugin/PluginProcessor.h>
+
+#include <atomic>
+#include <cmath>
+#include <map>
+#include <thread>
+#include <vector>
+
+using namespace euryale;
+using euryaletest::TestSynth;
+
+namespace
+{
+    constexpr double rate = 48000.0;
+    constexpr int block = 128;
+
+    SynthRack::Factory testSynths()
+    {
+        return [] (const juce::PluginDescription&, double, int, juce::String&) -> std::unique_ptr<juce::AudioProcessor> { return std::make_unique<TestSynth>(); };
+    }
+
+    SynthRack::Synth testSynth()
+    {
+        SynthRack::Synth synth;
+        synth.description.name = "Test synth";
+        return synth;
+    }
+
+    struct Host
+    {
+        PluginProcessor plugin;
+        juce::AudioBuffer<float> recorded { 16, 0 };
+
+        explicit Host (Variant variant = Variant::wide, SynthRack::Factory factory = testSynths())
+            : plugin (variant, std::move (factory))
+        {
+            TestSynth::lazy = TestSynth::noisy = false;
+            TestSynth::overlaps = 0;
+            plugin.prepareToPlay (rate, block);
+        }
+
+        /** Blocks of audio, kept; the messages go in the first. The rack ticks between blocks. */
+        void run (double seconds, const std::vector<juce::MidiMessage>& messages = {})
+        {
+            const auto blocks = std::max (1, static_cast<int> (seconds * rate / block));
+            recorded.setSize (16, blocks * block, false, true);
+            juce::MidiBuffer midi;
+            for (const auto& message : messages) midi.addEvent (message, 0);
+
+            for (int b = 0; b < blocks; ++b)
+            {
+                juce::AudioBuffer<float> audio (plugin.getTotalNumOutputChannels(), block);
+                plugin.processBlock (audio, midi);
+                midi.clear();
+                for (int channel = 0; channel < std::min (16, audio.getNumChannels()); ++channel)
+                    recorded.copyFrom (channel, b * block, audio, channel, 0, block);
+                plugin.rack().tick();
+            }
+        }
+
+        void untilReady()
+        {
+            for (int i = 0; i < 200 && plugin.rack().isBusy(); ++i) run (0.05);
+            REQUIRE_FALSE (plugin.rack().isBusy());
+        }
+
+        void load() { plugin.rack().load (testSynth()); untilReady(); }
+
+        void set (const char* identifier, float value)
+        {
+            auto* parameter = plugin.parameters().getParameter (identifier);
+            REQUIRE (parameter != nullptr);
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
+        }
+
+        TestSynth& master() { return *dynamic_cast<TestSynth*> (plugin.rack().master()); }
+
+        float peak (int channel) const { return recorded.getMagnitude (channel, 0, recorded.getNumSamples()); }
+
+        /** How much of one pitch there is in a channel. */
+        double amount (int channel, double pitch) const
+        {
+            const auto frequency = 440.0 * std::exp2 ((pitch - 69.0) / 12.0);
+            const auto* samples = recorded.getReadPointer (channel);
+            const auto count = recorded.getNumSamples();
+            double re = 0.0, im = 0.0;
+
+            for (int i = 0; i < count; ++i)
+            {
+                const auto window = 0.5 - 0.5 * std::cos (juce::MathConstants<double>::twoPi * i / count);
+                const auto angle = juce::MathConstants<double>::twoPi * frequency * i / rate;
+                re += window * static_cast<double> (samples[i]) * std::cos (angle);
+                im += window * static_cast<double> (samples[i]) * std::sin (angle);
+            }
+
+            return 4.0 * std::hypot (re, im) / count;
+        }
+
+        bool plays (int channel, double pitch) const { return amount (channel, pitch) > 0.05 && amount (channel, pitch + 1.0) < 0.02 && amount (channel, pitch - 1.0) < 0.02; }
+    };
+
+    juce::MidiMessage on (int pitch, int channel = 1)   { return juce::MidiMessage::noteOn (channel, pitch, 0.8f); }
+    juce::MidiMessage off (int pitch, int channel = 1)  { return juce::MidiMessage::noteOff (channel, pitch); }
+}
+
+TEST_CASE ("engine: a chord comes out one note a channel")
+{
+    Host host;
+    host.load();
+    host.run (0.05, { on (60), on (64), on (67) });
+    host.run (0.3);
+
+    CHECK (host.plays (0, 60));
+    CHECK (host.plays (1, 64));
+    CHECK (host.plays (2, 67));
+    for (int channel = 3; channel < 16; ++channel) CHECK (host.peak (channel) == 0.0f);
+
+    CHECK (host.plugin.pitchIn (0) == 60);
+    CHECK (host.plugin.pitchIn (3) == -1);
+}
+
+TEST_CASE ("engine: before a synth is there, notes are dropped in silence")
+{
+    Host host;
+    host.run (0.2, { on (60) });
+    for (int channel = 0; channel < 16; ++channel) CHECK (host.peak (channel) == 0.0f);
+}
+
+TEST_CASE ("engine: separate outputs keep their slots when one is switched off")
+{
+    Host host { Variant::multiOut };
+    auto layout = host.plugin.getBusesLayout();
+    layout.outputBuses.getReference (1) = juce::AudioChannelSet::disabled();
+    REQUIRE (host.plugin.setBusesLayout (layout));
+    host.plugin.prepareToPlay (rate, block);
+    host.load();
+
+    host.run (0.05, { on (60), on (64), on (67) });
+    host.run (0.3);
+    CHECK (host.plays (0, 60));
+    CHECK (host.plays (1, 67));         // slot 3, now the host's second channel
+}
+
+TEST_CASE ("engine: a slot is free again when its tail has ended")
+{
+    Host host;
+    host.load();
+    host.run (0.1, { on (60) });
+    host.run (0.1, { off (60) });
+    CHECK (host.plugin.pitchIn (0) == 60);
+    host.run (0.5);                     // two tenths of tail, two of silence
+    CHECK (host.plugin.pitchIn (0) == -1);
+}
+
+TEST_CASE ("engine: one side of a copy, or both, become its channel")
+{
+    Host host;
+    host.load();
+    host.run (0.05, { on (60) });
+    host.run (0.2);
+    const auto both = host.peak (0);
+    host.set (id::monoRead, 1.0f);
+    host.run (0.2);
+    CHECK (host.peak (0) == doctest::Approx (both).epsilon (0.02));     // the test synth's sides are alike
+}
+
+TEST_CASE ("engine: blocks longer than announced, and note times within them")
+{
+    Host host;
+    host.load();
+    juce::AudioBuffer<float> audio (16, 1000);
+    juce::MidiBuffer midi;
+    midi.addEvent (on (60), 700);
+    host.plugin.processBlock (audio, midi);
+    CHECK (audio.getMagnitude (0, 0, 700) == 0.0f);
+    CHECK (audio.getMagnitude (0, 700, 300) > 0.1f);
+}
+
+TEST_CASE ("sync: an edit the parameters hide reaches every copy, and only then")
+{
+    for (const auto lazy : { false, true })
+    {
+        Host host;
+        host.load();
+        TestSynth::lazy = lazy;
+        host.master().setTranspose (5);
+
+        host.run (0.05, { on (60), on (60, 2) });
+        host.run (0.3);
+        CHECK (host.plays (0, 65));
+        CHECK (host.plays (1, 60));
+        host.run (1.0, { off (60), off (60, 2) });
+
+        host.plugin.rack().syncAll();
+        host.untilReady();
+
+        host.set (id::layout, 0.0f);            // from low to high: 36 to 84 over eight
+        host.run (0.05, { on (60), on (84) });
+        host.run (0.3);
+        CHECK (host.plays (3, 65));
+        CHECK (host.plays (7, 89));
+        CHECK (TestSynth::overlaps == 0);
+    }
+}
+
+TEST_CASE ("sync: nothing of it is heard, and held notes fade rather than click")
+{
+    Host host;
+    host.load();
+    TestSynth::noisy = true;
+    host.run (0.3, { on (48), on (52), on (55) });
+    const auto loud = host.peak (1);
+
+    host.plugin.rack().syncAll();
+    host.run (1.0);
+    CHECK_FALSE (host.plugin.rack().isBusy());
+    CHECK (host.plays (0, 48));                 // the master plays on
+
+    for (int channel = 1; channel < 8; ++channel)
+    {
+        CHECK (host.peak (channel) <= loud * 1.01f);        // the noise is five times as loud
+
+        // No step larger than the tone itself makes.
+        const auto* samples = host.recorded.getReadPointer (channel);
+        float step = 0.0f;
+        for (int i = 1; i < host.recorded.getNumSamples(); ++i) step = std::max (step, std::abs (samples[i] - samples[i - 1]));
+        CHECK (step < 0.05f);
+    }
+}
+
+TEST_CASE ("sync: a copy that was away learns the pedal and the controllers")
+{
+    Host host;
+    host.load();
+    host.run (0.1, { juce::MidiMessage::controllerEvent (1, 1, 77), juce::MidiMessage::controllerEvent (1, 64, 127), juce::MidiMessage::pitchWheel (1, 9000) });
+
+    std::map<int, TestSynth*> copies;
+    host.plugin.rack().syncAll();
+    host.untilReady();
+
+    // The bend is what can be heard: a tenth of two semitones up, on a copy that was not there.
+    host.run (0.05, { on (60), on (60, 2) });
+    host.run (0.5);
+    const auto bent = 60.0 + 2.0 * (9000 - 8192) / 8192.0;
+    CHECK (host.amount (0, bent) > host.amount (0, 60) + 0.01);
+    CHECK (host.amount (1, bent) > host.amount (1, 60) + 0.01);
+
+    // And the pedal holds.
+    host.run (0.5, { off (60), off (60, 2) });
+    CHECK (host.plugin.pitchIn (1) == 60);
+}
+
+TEST_CASE ("rack: with the host stopped, the work is done all the same")
+{
+    Host host;
+    host.load();
+    host.master().setTranspose (7);
+    host.plugin.rack().syncAll();
+
+    for (int i = 0; i < 40; ++i) { juce::Thread::sleep (10); host.plugin.rack().tick(); }
+    CHECK_FALSE (host.plugin.rack().isBusy());
+
+    host.run (0.05, { on (60), on (62) });
+    host.run (0.3);
+    CHECK (host.plays (1, 69));
+}
+
+/*  A session opened and bounced without having been played: REAPER does not call at all while it
+    is not the active application. Found in tests/reaper on 2026-12-26, one time in fourteen. */
+TEST_CASE ("rack: loaded without a single block, the copies play from the first one")
+{
+    for (const auto lazy : { false, true })
+    {
+        juce::MemoryBlock saved;
+        {
+            Host host;
+            host.load();
+            host.master().setTranspose (2);
+            host.plugin.getStateInformation (saved);
+        }
+
+        Host host;
+        TestSynth::lazy = lazy;
+        host.plugin.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+        for (int i = 0; i < 100 && host.plugin.rack().isBusy(); ++i) { juce::Thread::sleep (10); host.plugin.rack().tick(); }
+        REQUIRE_FALSE (host.plugin.rack().isBusy());
+
+        host.run (0.3, { on (60), on (64) });
+        CHECK (host.plays (0, 62));
+        CHECK (host.plays (1, 66));
+        CHECK (host.recorded.getMagnitude (0, 0, 480) > 0.05f);
+    }
+}
+
+TEST_CASE ("rack: prepared again at another rate, the copies play from the first block")
+{
+    Host host;
+    host.load();
+    host.run (0.2, { on (50) });
+    host.plugin.prepareToPlay (44100.0, 512);
+    juce::AudioBuffer<float> audio (16, 512);
+    juce::MidiBuffer midi { on (60) };
+    host.plugin.processBlock (audio, midi);         // with no tick() in between
+    CHECK (audio.getMagnitude (0, 0, 512) > 0.01f);
+    CHECK (host.plugin.pitchIn (0) == 60);
+    CHECK (TestSynth::overlaps == 0);
+}
+
+TEST_CASE ("rack: sixteen copies, and back to eight")
+{
+    Host host;
+    host.load();
+    host.master().setTranspose (3);
+    host.plugin.setSlotCount (16);
+    host.untilReady();
+
+    std::vector<juce::MidiMessage> notes;
+    for (int i = 0; i < 16; ++i) notes.push_back (on (40 + 3 * i));
+    host.run (0.05, notes);
+    host.run (0.3);
+    for (int slot = 0; slot < 16; ++slot) CHECK (host.plugin.pitchIn (slot) == 40 + 3 * slot);
+    CHECK (host.plays (15, 40 + 45 + 3));       // the new ones have the master's sound
+
+    host.plugin.setSlotCount (8);
+    host.untilReady();
+    host.run (0.1);
+    for (int slot = 8; slot < 16; ++slot) { CHECK (host.plugin.pitchIn (slot) == -1); CHECK (host.peak (slot) == 0.0f); }
+    CHECK (host.plugin.pitchIn (0) == 40);
+}
+
+TEST_CASE ("rack: a synth that will not load says so, and its saved sound is kept to the byte")
+{
+    const auto failing = [] (const juce::PluginDescription&, double, int, juce::String& error) -> std::unique_ptr<juce::AudioProcessor>
+    { error = "It is not on this computer"; return nullptr; };
+
+    auto synth = testSynth();
+    synth.state = juce::MemoryBlock ("a sound nobody can play", 23);
+
+    Host host { Variant::wide, failing };
+    host.plugin.rack().load ({ synth.description, synth.state });
+    host.run (0.3);
+    CHECK (host.plugin.rack().status() == "It is not on this computer");
+
+    juce::MemoryBlock saved, again;
+    host.plugin.getStateInformation (saved);
+
+    Host other { Variant::multiOut, failing };
+    other.plugin.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    other.run (0.3);
+    REQUIRE (other.plugin.rack().current().has_value());
+    CHECK (other.plugin.rack().current()->state == synth.state);
+    other.plugin.getStateInformation (again);
+    CHECK (again == saved);
+}
+
+TEST_CASE ("state: settings, slots and the synth's sound come back, in either plugin")
+{
+    juce::MemoryBlock saved;
+
+    {
+        Host host;
+        host.load();
+        host.master().setTranspose (4);
+        host.plugin.setSlotCount (16);
+        host.set (id::layout, 3.0f);
+        host.set (id::seed, 1234.0f);
+        host.untilReady();
+        host.plugin.getStateInformation (saved);
+    }
+
+    Host host { Variant::multiOut };
+    host.plugin.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+
+    // Saved again before it has loaded, nothing is lost either.
+    juce::MemoryBlock early;
+    host.plugin.getStateInformation (early);
+    CHECK (early == saved);
+
+    host.untilReady();
+    CHECK (host.plugin.rack().slotCount() == 16);
+    CHECK (host.plugin.parameters().getRawParameterValue (id::seed)->load() == 1234.0f);
+    CHECK (host.master().getTranspose() == 4);
+
+    host.run (0.05, { on (60) });
+    host.run (0.3);
+    int playing = 0;
+    for (int slot = 0; slot < 16; ++slot) playing += host.plays (slot, 64) ? 1 : 0;
+    CHECK (playing == 1);
+}
+
+TEST_CASE ("mpe: a copy's notes take two channels by turns, each with its own bend")
+{
+    Host host;
+    host.load();
+    host.set (id::mpe, 2.0f);
+    host.plugin.setSlotCount (1);
+    host.untilReady();
+    host.run (0.1);
+    host.master().listen();
+
+    host.run (0.1, { juce::MidiMessage::pitchWheel (5, 8192 + 2048), on (60, 5) });
+    host.run (0.1, { juce::MidiMessage::pitchWheel (6, 8192), on (72, 6) });
+
+    std::vector<juce::String> said;
+    for (const auto& m : host.master().heard())
+        said.push_back (m.isPitchWheel() ? "bend " + juce::String (m.getChannel()) + " " + juce::String (m.getPitchWheelValue())
+                        : m.isNoteOn() ? "on " + juce::String (m.getChannel()) : m.isNoteOff() ? "off " + juce::String (m.getChannel()) : juce::String());
+    std::erase (said, juce::String());
+    CHECK ((said == std::vector<juce::String> { "bend 2 10240", "on 2", "off 2", "bend 3 8192", "on 3" }));
+}
+
+TEST_CASE ("mpe: every copy is told, one message a block")
+{
+    Host host;
+    host.load();
+    host.run (0.1);
+    host.master().listen();
+    host.set (id::mpe, 2.0f);
+
+    std::size_t before = 0;
+    for (int b = 0; b < 8; ++b)
+    {
+        host.run (0.0);
+        CHECK (host.master().heard().size() <= before + 1);
+        before = host.master().heard().size();
+    }
+
+    REQUIRE (before == 3);
+    CHECK (host.master().heard()[0].getControllerNumber() == 101);
+    CHECK (host.master().heard()[1].getControllerNumber() == 100);
+    CHECK (host.master().heard()[1].getControllerValue() == 6);
+    CHECK (host.master().heard()[2].getControllerValue() == 15);
+}
+
+TEST_CASE ("mpe: a copy that comes back has been told before its first note")
+{
+    Host host;
+    host.set (id::mpe, 2.0f);
+    host.run (0.1);
+    host.load();
+    host.master().listen();
+    host.run (0.1);
+    CHECK (host.master().heard().empty());
+
+    host.set (id::mpe, 1.0f);
+    host.run (0.1);
+    REQUIRE (host.master().heard().size() == 3);
+    CHECK (host.master().heard()[2].getControllerValue() == 0);
+}
+
+TEST_CASE ("pedal: a slot that is taken lets its old note go, and the pedal stays down")
+{
+    Host host;
+    host.load();
+    host.plugin.setSlotCount (1);
+    host.untilReady();
+    host.run (0.1, { juce::MidiMessage::controllerEvent (1, 64, 127), on (60) });
+    host.run (0.1, { off (60) });
+    host.master().listen();
+    host.run (0.1, { on (72) });
+
+    std::vector<int> pedal;
+    for (const auto& m : host.master().heard()) if (m.isControllerOfType (64)) pedal.push_back (m.getControllerValue());
+    CHECK ((pedal == std::vector<int> { 0, 127 }));
+}
+
+TEST_CASE ("real time: playing asks for no memory")
+{
+    Host host;
+    host.load();
+    juce::AudioBuffer<float> audio (16, block);
+    juce::MidiBuffer midi;
+    midi.ensureSize (4096);
+    juce::Random random { 5 };
+    int during = 0;
+
+    for (int b = 0; b < 4000; ++b)
+    {
+        midi.clear();
+        if (random.nextInt (4) == 0) midi.addEvent (on (40 + random.nextInt (40)), random.nextInt (block));
+        if (random.nextInt (4) == 0) midi.addEvent (off (40 + random.nextInt (40)), random.nextInt (block));
+        if (random.nextInt (20) == 0) midi.addEvent (juce::MidiMessage::controllerEvent (1, 64, random.nextInt (128)), 0);
+        if (random.nextInt (5) == 0) midi.addEvent (juce::MidiMessage::pitchWheel (1, random.nextInt (16384)), 3);
+        if (b % 500 == 0) host.set (id::layout, static_cast<float> (b / 500 % 6));
+
+        const auto before = euryaletest::allocationsSoFar();
+        host.plugin.processBlock (audio, midi);
+        during += euryaletest::allocationsSoFar() - before;
+    }
+
+    CHECK (during == 0);
+}
+
+/*  The host's two threads for real. Everything the message thread may do is done while the audio
+    thread plays, and the synths themselves say whether one was touched while it ran. */
+TEST_CASE ("threads: no copy is ever touched while it plays")
+{
+    Host host;
+    host.load();
+    std::atomic<bool> stop { false };
+    std::atomic<int> blocks { 0 };
+
+    std::thread audioThread ([&]
+    {
+        juce::AudioBuffer<float> audio (16, block);
+        juce::Random random { 11 };
+
+        while (! stop)
+        {
+            juce::MidiBuffer midi;
+            if (random.nextInt (3) == 0) midi.addEvent (on (40 + random.nextInt (40)), random.nextInt (block));
+            if (random.nextInt (3) == 0) midi.addEvent (off (40 + random.nextInt (40)), random.nextInt (block));
+            host.plugin.processBlock (audio, midi);
+            ++blocks;
+
+            // Now and then the host stops for longer than the rack waits.
+            if (random.nextInt (3000) == 0) juce::Thread::sleep (300);
+        }
+    });
+
+    juce::Random random { 12 };
+    const auto end = juce::Time::getMillisecondCounter() + 6000;
+    int done = 0;
+
+    while (juce::Time::getMillisecondCounter() < end)
+    {
+        switch (random.nextInt (12))
+        {
+            case 0: host.plugin.rack().syncAll(); break;
+            case 1: host.plugin.setSlotCount (1 + random.nextInt (16)); break;
+            case 2: host.plugin.rack().load (testSynth()); break;
+            case 3: { juce::MemoryBlock saved; host.plugin.getStateInformation (saved); break; }
+            case 4: if (random.nextInt (4) == 0) host.plugin.rack().unload(); break;
+            default: for (int i = 0; i < 10; ++i) { host.plugin.rack().tick(); juce::Thread::sleep (2); } break;
+        }
+        ++done;
+    }
+
+    stop = true;
+    audioThread.join();
+    CHECK (TestSynth::overlaps == 0);
+    CHECK (blocks > 1000);
+    CHECK (done > 50);
+
+    // And it still works.
+    host.plugin.setSlotCount (8);
+    host.load();
+    host.set (id::layout, 2.0f);
+    host.run (0.05, { juce::MidiMessage::allNotesOff (1) });
+    host.run (1.0);
+    host.run (0.05, { on (60) });
+    host.run (0.3);
+    int playing = 0;
+    for (int slot = 0; slot < 16; ++slot) playing += host.plays (slot, 60) ? 1 : 0;
+    CHECK (playing == 1);
+}

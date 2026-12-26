@@ -92,6 +92,7 @@ target_compile_definitions(euryale_deps INTERFACE
     JUCE_MODULE_AVAILABLE_juce_gui_basics=1
     JUCE_MODULE_AVAILABLE_juce_gui_extra=1
     JUCE_MODULE_AVAILABLE_juce_audio_basics=1
+    JUCE_MODULE_AVAILABLE_juce_audio_formats=1
     JUCE_MODULE_AVAILABLE_juce_audio_processors=1)
 
 # ---------------------------------------------------------------------------
@@ -124,5 +125,8 @@ if(EURYALE_BUILD_TESTS)
 
     target_link_libraries(euryale_juce
         PUBLIC  euryale::deps
-        PRIVATE juce::juce_audio_processors)
+        PRIVATE juce::juce_audio_processors juce::juce_audio_formats)
+
+    # As the plugins, so that the tests host as they do.
+    target_compile_definitions(euryale_juce PUBLIC JUCE_PLUGINHOST_VST3=1)
 endif()

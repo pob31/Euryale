@@ -30,8 +30,16 @@ endif()
 
 # The processor and its editor, for the plugins and for the tests alike.
 set(EURYALE_PLUGIN_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/Parameters.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Parameters.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/PluginProcessor.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/PluginProcessor.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/HostedEngine.h"
+    "${CMAKE_SOURCE_DIR}/src/engine/HostedEngine.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/SynthList.h"
+    "${CMAKE_SOURCE_DIR}/src/engine/SynthList.cpp"
+    "${CMAKE_SOURCE_DIR}/src/engine/SynthRack.h"
+    "${CMAKE_SOURCE_DIR}/src/engine/SynthRack.cpp"
     "${CMAKE_SOURCE_DIR}/src/editor/PluginEditor.h"
     "${CMAKE_SOURCE_DIR}/src/editor/PluginEditor.cpp")
 set_property(GLOBAL PROPERTY EURYALE_PLUGIN_SOURCES ${EURYALE_PLUGIN_SOURCES})
@@ -63,6 +71,7 @@ function(euryale_add_plugin target code product variant description)
 
     target_compile_definitions(${target} PRIVATE
         EURYALE_VARIANT=${variant}
+        JUCE_PLUGINHOST_VST3=1
         EURYALE_VERSION_STRING="${PROJECT_VERSION}")
 
     target_link_libraries(${target}
@@ -77,6 +86,14 @@ function(euryale_add_plugin target code product variant description)
     if("Standalone" IN_LIST ARGN)
         target_link_libraries(${target} PRIVATE juce::juce_audio_devices juce::juce_audio_utils)
     endif()
+
+    # The scanner goes beside each binary, inside its bundle, where SynthList looks for it.
+    foreach(format IN ITEMS ${EURYALE_FORMATS} ${ARGN})
+        add_dependencies(${target}_${format} euryale_scan)
+        add_custom_command(TARGET ${target}_${format} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:euryale_scan>" "$<TARGET_FILE_DIR:${target}_${format}>/")
+    endforeach()
 
     set_property(GLOBAL APPEND PROPERTY EURYALE_PLUGIN_TARGETS ${target}_All)
 endfunction()

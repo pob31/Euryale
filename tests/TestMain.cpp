@@ -25,7 +25,9 @@
 #include <juce_events/juce_events.h>
 
 #include <clocale>
+#include <cstdlib>
 #include <iostream>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,7 +37,20 @@ namespace euryaletest
     static std::string appliedLocale { "C" };
 
     const std::string& appliedLocaleName() { return appliedLocale; }
+
+    static thread_local int allocations = 0;
+    int allocationsSoFar() noexcept { return allocations; }
 }
+
+void* operator new (std::size_t size)
+{
+    ++euryaletest::allocations;
+    if (auto* memory = std::malloc (size > 0 ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+
+void operator delete (void* memory) noexcept               { std::free (memory); }
+void operator delete (void* memory, std::size_t) noexcept  { std::free (memory); }
 
 int main (int argc, char** argv)
 {

@@ -1,0 +1,397 @@
+/*
+    This file is part of Euryale — https://github.com/pob31/Euryale
+
+    Copyright (C) 2026 Pierre-Olivier Boulant
+
+    Euryale is free software: you can redistribute it and/or modify it under the
+    terms of the GNU General Public License as published by the Free Software
+    Foundation, either version 3 of the License, or (at your option) any later
+    version. Euryale is distributed in the hope that it will be useful, but
+    WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+    or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License
+    (LICENSE, at the repository root) for more details.
+
+    SPDX-License-Identifier: GPL-3.0-or-later
+*/
+
+#include "SynthRack.h"
+
+#include <cmath>
+
+namespace euryale
+{
+    namespace
+    {
+        /** The host calls at least this often when it calls at all. */
+        constexpr juce::uint32 hostIsIdleAfter = 200;
+
+        /** A copy goes back to work after this long even if its state never looked right. */
+        constexpr juce::uint32 settledAtLatest = 4000;
+
+        constexpr float silence = 1.0e-4f;
+
+        juce::MemoryBlock stateOf (juce::AudioProcessor& synth)
+        {
+            juce::MemoryBlock state;
+            synth.getStateInformation (state);
+            return state;
+        }
+
+        /** Within a hundredth: some synths write a date or a counter into theirs. */
+        bool alike (std::size_t a, std::size_t b)
+        {
+            return b > 0 && std::abs (static_cast<double> (a) / static_cast<double> (b) - 1.0) < 0.01;
+        }
+    }
+
+    SynthRack::SynthRack (HostedEngine& engineToFill, Factory factory)
+        : engine (engineToFill), make (std::move (factory))
+    {
+        if (make == nullptr)
+        {
+            formats.addFormat (std::make_unique<juce::VST3PluginFormat>());
+            make = [this] (const auto& description, auto rate, auto block, auto& problem) { return loadVst3 (formats, description, rate, block, problem); };
+        }
+    }
+
+    SynthRack::~SynthRack()
+    {
+        stopTimer();
+        listeners.call (&Listener::masterAboutToGo);
+
+        for (int slot = 0; slot < HostedEngine::capacity; ++slot)
+        {
+            engine.takeOver (slot);
+            engine.exchange (slot, nullptr);
+        }
+    }
+
+    std::unique_ptr<juce::AudioProcessor> SynthRack::loadVst3 (juce::AudioPluginFormatManager& manager, const juce::PluginDescription& description,
+                                                               double rate, int block, juce::String& problem)
+    {
+        auto synth = manager.createPluginInstance (description, rate, block, problem);
+
+        if (synth != nullptr)
+        {
+            // The main output in stereo and every other bus off. One that refuses keeps its own.
+            auto layout = synth->getBusesLayout();
+            for (auto& bus : layout.inputBuses) bus = juce::AudioChannelSet::disabled();
+            for (int i = 0; i < layout.outputBuses.size(); ++i)
+                layout.outputBuses.getReference (i) = i == 0 ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::disabled();
+            synth->setBusesLayout (layout);
+        }
+
+        return synth;
+    }
+
+    void SynthRack::prepareSynth (juce::AudioProcessor& synth) const
+    {
+        synth.setRateAndBufferSizeDetails (engine.sampleRate(), engine.maximumBlock());
+        synth.prepareToPlay (engine.sampleRate(), engine.maximumBlock());
+    }
+
+    //==============================================================================
+    void SynthRack::load (Synth synth)
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        given = synth.state;
+        wanted = std::move (synth);
+        masterHasState = false;
+        error.clear();
+
+        for (int slot = 0; slot < HostedEngine::capacity; ++slot)
+            begin (slot, slot < wantedSlots ? Job::load : Job::empty);
+
+        changed();
+    }
+
+    void SynthRack::unload()
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        wanted.reset();
+        given.reset();
+        error.clear();
+
+        for (int slot = 0; slot < HostedEngine::capacity; ++slot)
+            begin (slot, Job::empty);
+
+        changed();
+    }
+
+    void SynthRack::setSlotCount (int count)
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        const auto before = wantedSlots;
+        wantedSlots = juce::jlimit (1, HostedEngine::capacity, count);
+
+        if (wantedSlots == before)
+            return;
+
+        // The new copies take the master as it is now.
+        if (wanted.has_value() && wantedSlots > before && masterHasState && master() != nullptr)
+            given = stateOf (*master());
+
+        for (int slot = before; slot < wantedSlots; ++slot)
+            if (wanted.has_value()) begin (slot, Job::load);
+
+        for (int slot = wantedSlots; slot < before; ++slot)
+            begin (slot, Job::empty);
+
+        changed();
+    }
+
+    void SynthRack::syncAll()
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+
+        if (master() == nullptr || ! masterHasState)
+            return;
+
+        given = stateOf (*master());
+
+        for (int slot = 1; slot < wantedSlots; ++slot)
+            if (const auto job = work[static_cast<std::size_t> (slot)].job; job != Job::load && job != Job::empty)
+                begin (slot, Job::giveState);
+
+        changed();
+    }
+
+    void SynthRack::prepare (double rate, int block)
+    {
+        const juce::ScopedLock lock (preparing);
+        const auto isNew = std::abs (rate - engine.sampleRate()) > 0.0 || block != engine.maximumBlock();
+
+        if (! isNew)
+            return;
+
+        for (int slot = 0; slot < HostedEngine::capacity; ++slot)
+            engine.takeOver (slot);
+
+        engine.prepare (rate, block);
+
+        const auto again = [this]
+        {
+            for (int slot = 0; slot < HostedEngine::capacity; ++slot)
+                if (auto* synth = engine.synth (slot))
+                {
+                    engine.takeOver (slot);     // again: this may run later, with the host calling
+
+                    synth->releaseResources();
+                    prepareSynth (*synth);
+
+                    // What was ready plays on at once: a bounce often starts with this, and must
+                    // not lose its first notes. What had a job goes on with it.
+                    if (const auto job = work[static_cast<std::size_t> (slot)].job; job == Job::none)
+                        engine.resume (slot, engine.isMpe());
+                    else if (job == Job::settle)
+                        begin (slot, Job::settle);
+                }
+        };
+
+        // Synths are prepared on the message thread only. Some hosts call from another.
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+            again();
+        else
+            juce::MessageManager::callAsync ([safe = juce::WeakReference<SynthRack> (this), again] { if (safe != nullptr) again(); });
+    }
+
+    //==============================================================================
+    void SynthRack::begin (int slot, Job job)
+    {
+        work[static_cast<std::size_t> (slot)] = { job, juce::Time::getMillisecondCounter(), 0, 0, false };
+
+        if (job == Job::empty || job == Job::load || job == Job::giveState)
+        {
+            if (slot == 0 && engine.synth (0) != nullptr)
+                listeners.call (&Listener::masterAboutToGo);
+
+            engine.fadeOut (slot);
+        }
+    }
+
+    /** Whether the slot is ours. A host that has stopped calling will never say so. */
+    bool SynthRack::isDetached (int slot)
+    {
+        if (engine.state (slot) == HostedEngine::State::detached)
+            return true;
+
+        if (juce::Time::getMillisecondCounter() - lastBlockTime < hostIsIdleAfter)
+            return false;
+
+        engine.takeOver (slot);
+        return true;
+    }
+
+    void SynthRack::loadInto (int slot)
+    {
+        juce::String problem;
+        auto synth = make (wanted->description, engine.sampleRate(), engine.maximumBlock(), problem);
+
+        if (synth == nullptr)
+        {
+            // One failure is enough: the other copies would fail the same way.
+            error = problem.isNotEmpty() ? problem : "It could not be loaded";
+            for (auto& w : work)
+                if (w.job == Job::load) w.job = Job::none;
+            return;
+        }
+
+        prepareSynth (*synth);
+
+        if (! given.isEmpty())
+            synth->setStateInformation (given.getData(), static_cast<int> (given.getSize()));
+
+        engine.exchange (slot, std::move (synth));
+        begin (slot, Job::settle);
+    }
+
+    /*  Runs a copy that is ours, unheard, until it has taken its state and is quiet. Here and not
+        on the audio thread, because a host may open a session and bounce it without ever having
+        played: the copies must be ready by then. */
+    bool SynthRack::hasSettled (int slot, Work& w, juce::uint32 now)
+    {
+        auto* synth = engine.synth (slot);
+
+        if (synth == nullptr)
+            return true;
+
+        const auto samples = engine.maximumBlock();
+        const auto perBlock = samples / engine.sampleRate();
+        juce::AudioBuffer<float> audio (std::max ({ 2, synth->getTotalNumInputChannels(), synth->getTotalNumOutputChannels() }), samples);
+
+        // A twentieth of a second a tick, and three blocks at least for the message below.
+        for (int i = 0, count = std::max (3, static_cast<int> (0.05 / perBlock)); i < count; ++i)
+        {
+            juce::MidiBuffer midi;
+
+            // MPE's configuration message, one part a block (see HostedEngine::slowly).
+            if (w.ran == 0) w.toldMpe = engine.isMpe();
+            if (w.toldMpe && w.ran < 3)
+                midi.addEvent (juce::MidiMessage::controllerEvent (1, w.ran == 0 ? 101 : w.ran == 1 ? 100 : 6, w.ran == 0 ? 0 : w.ran == 1 ? 6 : 15), 0);
+
+            audio.clear();
+            synth->processBlock (audio, midi);
+            w.quiet = audio.getMagnitude (0, samples) < silence ? w.quiet + 1 : 0;
+            ++w.ran;
+        }
+
+        if (now - w.since > settledAtLatest)
+            return true;
+
+        return w.ran * perBlock >= 0.25 && w.quiet * perBlock >= 0.05
+                && (given.isEmpty() || alike (stateOf (*synth).getSize(), given.getSize()));
+    }
+
+    void SynthRack::tick()
+    {
+        const juce::ScopedLock lock (preparing);
+        const auto now = juce::Time::getMillisecondCounter();
+
+        if (const auto seen = engine.blocksSeen(); seen != lastBlocks || lastBlockTime == 0)
+        {
+            lastBlocks = seen;
+            lastBlockTime = now;
+        }
+
+        bool somethingHappened = false;
+
+        for (int slot = 0; slot < HostedEngine::capacity; ++slot)
+        {
+            auto& w = work[static_cast<std::size_t> (slot)];
+
+            if (w.job == Job::none)
+                continue;
+
+            if (! isDetached (slot))
+                continue;
+
+            if (w.job == Job::empty || w.job == Job::load)
+                engine.exchange (slot, nullptr);        // the old one first: it may be large
+
+            if (w.job == Job::empty)
+            {
+                w.job = Job::none;
+                somethingHappened = true;
+            }
+            else if (w.job == Job::load)
+            {
+                loadInto (slot);
+                changed();
+                return;                                 // one a tick: loading takes a while
+            }
+            else if (w.job == Job::giveState)
+            {
+                if (auto* synth = engine.synth (slot))
+                {
+                    synth->setStateInformation (given.getData(), static_cast<int> (given.getSize()));
+                    begin (slot, Job::settle);
+                }
+                else
+                    w.job = Job::none;
+            }
+            else if (hasSettled (slot, w, now))
+            {
+                if (engine.synth (slot) != nullptr)
+                    engine.resume (slot, w.toldMpe);
+
+                w.job = Job::none;
+                if (slot == 0) masterHasState = true;
+                somethingHappened = true;
+            }
+        }
+
+        if (somethingHappened)
+            changed();
+    }
+
+    //==============================================================================
+    juce::AudioProcessor* SynthRack::master() const noexcept
+    {
+        // Its window and its state may be used while it plays; it is replaced on this thread only.
+        const auto job = work[0].job;
+        return job == Job::load || job == Job::empty ? nullptr : engine.synth (0);
+    }
+
+    bool SynthRack::isBusy() const noexcept
+    {
+        for (const auto& w : work)
+            if (w.job != Job::none) return true;
+        return false;
+    }
+
+    juce::String SynthRack::status() const
+    {
+        if (! wanted.has_value())   return "No synth yet";
+        if (error.isNotEmpty())     return error;
+
+        int toLoad = 0, toSettle = 0;
+        for (const auto& w : work)
+        {
+            toLoad += w.job == Job::load ? 1 : 0;
+            toSettle += w.job == Job::settle || w.job == Job::giveState ? 1 : 0;
+        }
+
+        if (toLoad > 0)     return "Loading, " + juce::String (wantedSlots - toLoad) + " of " + juce::String (wantedSlots);
+        if (toSettle > 0)   return "Getting ready, " + juce::String (wantedSlots - toSettle) + " of " + juce::String (wantedSlots);
+        return juce::String (wantedSlots) + " copies ready";
+    }
+
+    std::optional<SynthRack::Synth> SynthRack::current() const
+    {
+        if (! wanted.has_value())
+            return {};
+
+        Synth synth { wanted->description, wanted->state };
+
+        if (masterHasState && master() != nullptr)
+            synth.state = stateOf (*master());
+
+        return synth;
+    }
+
+    int SynthRack::latency() const
+    {
+        const auto* synth = master();
+        return synth != nullptr ? synth->getLatencySamples() : 0;
+    }
+}
