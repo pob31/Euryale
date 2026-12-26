@@ -15,11 +15,13 @@
 #
 # What each binary lets others see. A plugin that hosts plugins must share nothing: two copies of
 # JUCE in one process that find each other's functions crash. Allowed: the entry points of the
-# plugin formats, a handful.
+# plugin formats, and the standard library's templates, some of which name a type of JUCE's.
 #
 #   Usage: scripts/check-exports.sh <binary>...        (macOS and Linux)
 set -euo pipefail
 
+# Names that BEGIN in one of these namespaces, once past the marks for tables and guards.
+owned='^_+Z[A-Z]*(4juce|8euryale|9Steinberg)'
 failed=0
 
 for binary in "$@"; do
@@ -30,11 +32,11 @@ for binary in "$@"; do
     fi
 
     count=$(printf '%s\n' "$names" | grep -c . || true)
-    juce=$(printf '%s\n' "$names" | grep -cE '4juce|8euryale|9Steinberg' || true)
+    juce=$(printf '%s\n' "$names" | grep -cE "$owned" || true)
 
     if [ "$juce" -gt 0 ]; then
         echo "FAILED  $binary shows $count names, $juce of them JUCE's, Steinberg's or ours:"
-        printf '%s\n' "$names" | grep -E '4juce|8euryale|9Steinberg' | head -5 | sed 's/^/        /'
+        printf '%s\n' "$names" | grep -E "$owned" | head -5 | sed 's/^/        /'
         failed=1
     else
         echo "  ok  $binary shows $count names"

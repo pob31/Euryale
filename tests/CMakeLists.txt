@@ -53,4 +53,4 @@ add_custom_command(TARGET euryale_play POST_BUILD
 
 get_target_property(EURYALE_TESTSYNTH_VST3 euryale_testsynth_VST3 JUCE_PLUGIN_ARTEFACT_FILE)
 add_test(NAME host.testsynth COMMAND euryale_play "${EURYALE_TESTSYNTH_VST3}" --exact)
-set_tests_properties(host.testsynth PROPERTIES TIMEOUT 90)
+set_tests_properties(host.testsynth PROPERTIES TIMEOUT 150)

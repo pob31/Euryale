@@ -290,6 +290,8 @@ What came up:
 
 - **A copy is warmed by the message thread, not the audio thread.** Reaper does not call a plugin while it is not the active application, so a session opened and bounced came out silent, one time in fourteen. The states are four again.
 - Copies that are only prepared again, as before many bounces, play on at once.
+- **On macOS, Euryale shared JUCE's functions with the synths it hosted.** JUCE's modules are Objective-C++ there, and only C++ had been hidden: a synth built on the same JUCE crashed as it loaded. Everything is hidden now, in every language, and CI checks what each plugin exposes (`scripts/check-exports.sh`).
+- On the Mac mini, Surge XT passes the same tests: 8 copies in half a second, no block late in a minute of dense playing.
 - A first form of the saved state is in already, so that sessions can be tried. It was version 0; 1.6 has settled it.
 - The settings are host parameters from the start, since their identifiers are fixed once a session has them.
 

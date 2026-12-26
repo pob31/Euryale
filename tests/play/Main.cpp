@@ -55,6 +55,18 @@ namespace
     /** How long the chord is held after its last note, in quarters of a second. */
     constexpr int holdQuarters = 9;
 
+    /** A sound card's: by the clock, so that a sleep that lasts too long is caught up with. */
+    struct Pace
+    {
+        const double start = juce::Time::getMillisecondCounterHiRes();
+
+        void waitFor (int samples) const
+        {
+            while (juce::Time::getMillisecondCounterHiRes() - start < 1000.0 * samples / rate)
+                juce::Thread::sleep (1);
+        }
+    };
+
     juce::String decibels (float gain) { return gain < 1.0e-5f ? juce::String ("-") : juce::String (juce::Decibels::gainToDecibels (gain), 1); }
 
     double amount (const float* samples, int count, double frequency)
@@ -76,6 +88,7 @@ namespace
         const auto count = static_cast<int> (notes.size());
         const auto held = (count + holdQuarters) * quarter, total = held + 8 * quarter;
         juce::AudioBuffer<float> all (16, total * block), audio (16, block);
+        const Pace pace;
 
         for (int b = 0; b < total; ++b)
         {
@@ -90,7 +103,7 @@ namespace
 
             const auto took = juce::Time::getMillisecondCounterHiRes() - start;
             slowest = std::max (slowest.load(), took);
-            juce::Thread::sleep (juce::jlimit (0, 5, static_cast<int> (1000.0 * block / rate - took)));
+            pace.waitFor ((b + 1) * block);
         }
 
         return all;
@@ -284,7 +297,7 @@ struct Session final : private juce::Timer
 private:
     void timerCallback() override
     {
-        if (step != 8 && juce::Time::getMillisecondCounter() - started > 75000) { std::cout << "TOO LONG, at step " << step << ": " << plugin.rack().status() << std::endl; finish (1); return; }
+        if (step != 8 && juce::Time::getMillisecondCounter() - started > 110000) { std::cout << "TOO LONG, at step " << step << ": " << plugin.rack().status() << std::endl; finish (1); return; }
 
         if (step == 1 && ! plugin.rack().isBusy())
         {
