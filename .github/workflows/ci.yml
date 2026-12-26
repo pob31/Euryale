@@ -92,6 +92,10 @@ jobs:
       - name: Build the plugins (Release)
         run: cmake --build --preset ci-linux-release --target euryale_plugins
 
+      - name: Nothing of JUCE's is shared with the synths it hosts
+        run: |
+          find build/ci-linux/src/plugin -path "*Release*" -name "*.so" -print0 | xargs -0 scripts/check-exports.sh
+
       - name: pluginval, strictness 5
         run: |
           curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Linux.zip"
@@ -146,6 +150,14 @@ jobs:
             build/ci-macos/tests/Debug/euryale_play "$synth" --exact 2>&1 | tail -120
       - name: Build the plugins (Release)
         run: cmake --build --preset ci-macos-release --target euryale_plugins
+
+      - name: Nothing of JUCE's is shared with the synths it hosts
+        run: |
+          scripts/check-exports.sh \
+            "build/ci-macos/$WIDE/VST3/Euryale Wide.vst3/Contents/MacOS/Euryale Wide" \
+            "build/ci-macos/$WIDE/AU/Euryale Wide.component/Contents/MacOS/Euryale Wide" \
+            "build/ci-macos/$MULTIOUT/VST3/Euryale Multi-out.vst3/Contents/MacOS/Euryale Multi-out" \
+            "build/ci-macos/$MULTIOUT/AU/Euryale Multi-out.component/Contents/MacOS/Euryale Multi-out"
 
       - name: pluginval, strictness 5 (VST3)
         run: |

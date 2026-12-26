@@ -41,7 +41,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Hidden everywhere: Euryale is a JUCE plugin that loads other plugins, many of them built
 # with JUCE too, into one process. Nothing of ours may be found by their symbols.
-set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+#
+# In every language. On macOS JUCE's modules are Objective-C++: with C++ alone hidden, nine
+# hundred of JUCE's functions were shared with each hosted synth built on the same JUCE, which
+# crashed as it loaded (2026-12-26). scripts/check-exports.sh watches over it.
+foreach(_language IN ITEMS C CXX OBJC OBJCXX)
+    set(CMAKE_${_language}_VISIBILITY_PRESET hidden)
+endforeach()
+unset(_language)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 # The DLL runtime on every config, set before any third-party target exists, so that JUCE,
