@@ -218,7 +218,7 @@ namespace euryale
         addOption (id::width, { 5 }, false);
         addOption (id::chordWindow, { 5 }, false);
 
-        for (const auto* identifier : { id::whenBusy, id::samePlace, id::tailMode, id::tailTime, id::mpe, id::monoRead, id::resetOnStart, id::resetController })
+        for (const auto* identifier : { id::whenBusy, id::samePlace, id::tailMode, id::tailTime, id::mpe, id::monoRead, id::resetOnStart, id::resetController, id::cores })
             addOption (identifier, {}, true);
 
         euryale.rack().addListener (this);

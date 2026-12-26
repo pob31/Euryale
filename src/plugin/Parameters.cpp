@@ -65,6 +65,7 @@ namespace euryale
         number (id::resetController, "Start over on controller", -1, 127, -1, juce::AudioParameterIntAttributes().withStringFromValueFunction (
                 [] (int controller, int) { return controller < 0 ? juce::String ("Off") : "CC " + juce::String (controller); }));
         toggle (id::reseed, "Start over now", false);
+        choice (id::cores, "Cores", { "Several when needed", "One" }, 0);
         choice (id::monoRead, "Read each copy as", { "Left + right", "Left", "Right" }, 0);
 
         return list;
@@ -89,6 +90,7 @@ namespace euryale
         mono = find (id::monoRead);
         resetController = find (id::resetController);
         reseedNow = find (id::reseed);
+        coresToUse = find (id::cores);
     }
 
     Settings ParameterReader::settings (int slotCount) const noexcept
@@ -119,6 +121,11 @@ namespace euryale
         s.resetOnTransportStart = isOn (resetOnStart);
         s.resetController = whole (resetController);
         return s;
+    }
+
+    Cores ParameterReader::cores() const noexcept
+    {
+        return coresToUse->load (std::memory_order_relaxed) > 0.5f ? Cores::one : Cores::automatic;
     }
 
     bool ParameterReader::reseed() const noexcept

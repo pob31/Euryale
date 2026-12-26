@@ -27,7 +27,8 @@
     --save writes the plugin's state, as a session would hold it; --picture its window, during
     the chord.
     --minutes plays at random for that long instead, in blocks of 128 at a sound card's pace, and
-    counts the blocks that would have been dropouts.
+    counts the blocks that would have been dropouts. With --write, the file gets every block's
+    time in milliseconds, as 32-bit floats.
     --exact also checks each channel's place and pitch: for the test synth, which plays what it is told. */
 
 #include <plugin/PluginProcessor.h>
@@ -43,6 +44,8 @@
 #include <iostream>
 #include <thread>
 #include <vector>
+
+bool makeThisAnAudioThread (double periodMs);      // RealTime.cpp
 
 namespace
 {
@@ -148,7 +151,22 @@ namespace
     struct Endurance
     {
         std::atomic<int> blocks { 0 }, late { 0 }, notes { 0 }, longest { 0 };     // the longest in microseconds
-        std::atomic<bool> stuck { false }, over { false };
+        std::atomic<bool> stuck { false }, over { false }, priority { false };
+
+        // Read when it is over: microseconds, by tens, and by how many slots sounded.
+        std::array<int, 2000> times {};
+        std::array<double, 17> sums {};
+        std::array<int, 17> counts {};
+        std::vector<float> each;            // every block's, when asked for
+
+        /** The time below which this share of the blocks stayed, in milliseconds. */
+        double percentile (double share) const
+        {
+            auto left = static_cast<int> (share * blocks);
+            for (std::size_t i = 0; i < times.size(); ++i)
+                if ((left -= times[i]) <= 0) return static_cast<double> (i + 1) / 100.0;
+            return 20.0;
+        }
     };
 
     /*  Plays at random, chords and overlaps with the pedal now and then, in blocks of 128 at the
@@ -163,6 +181,7 @@ namespace
         std::vector<int> held;
         const auto start = juce::Time::getMillisecondCounterHiRes() / 1000.0;
         const auto total = static_cast<int> (minutes * 60 / lasts);
+        result.priority = makeThisAnAudioThread (1000.0 * lasts);
 
         for (int b = 0; b < total && ! closing; ++b)
         {
@@ -191,6 +210,12 @@ namespace
             ++result.blocks;
             if (took > lasts) ++result.late;
             result.longest = std::max (result.longest.load(), static_cast<int> (took * 1.0e6));
+            ++result.times[static_cast<std::size_t> (juce::jlimit (0, 1999, static_cast<int> (took * 1.0e5)))];
+            std::size_t sounding = 0;
+            for (int slot = 0; slot < 16; ++slot) sounding += plugin.pitchIn (slot) >= 0 ? 1 : 0;
+            result.sums[sounding] += took * 1000.0;
+            ++result.counts[sounding];
+            if (! result.each.empty()) result.each[static_cast<std::size_t> (b)] = static_cast<float> (took * 1000.0);
 
             // No faster than the sound would play.
             while (juce::Time::getMillisecondCounterHiRes() / 1000.0 < start + b * lasts)
@@ -236,7 +261,6 @@ struct Session final : private juce::Timer
         plugin.setSlotCount (slots);
         host = std::thread ([this]
         {
-            if (minutes > 0) juce::Process::setPriority (juce::Process::HighPriority);     // as a DAW's audio has
             runHost();
         });
 
@@ -275,6 +299,7 @@ private:
             if (minutes > 0)
             {
                 std::cout << "playing for " << minutes << " minutes, " << juce::roundToInt (euryale::processMemoryMB()) << " MB" << std::endl;
+                if (wav != juce::File()) endurance.each.resize (static_cast<std::size_t> (minutes) * 22500);
                 toEndure = true;
                 began = juce::Time::getMillisecondCounter();
                 step = 8;
@@ -363,6 +388,13 @@ private:
 
             if (endurance.over)
             {
+                std::cout << "a DAW's priority: " << (endurance.priority ? "yes" : "NO") << "; half the blocks took under " << juce::String (endurance.percentile (0.5), 2)
+                          << " ms, 99 % under " << juce::String (endurance.percentile (0.99), 2) << ", 99.9 % under " << juce::String (endurance.percentile (0.999), 2) << std::endl;
+                if (! endurance.each.empty()) wav.replaceWithData (endurance.each.data(), endurance.each.size() * sizeof (float));
+                std::cout << "by slots sounding:";
+                for (std::size_t i = 0; i < endurance.counts.size(); ++i)
+                    if (endurance.counts[i] > 0) std::cout << "  " << i << ": " << juce::String (endurance.sums[i] / endurance.counts[i], 2);
+                std::cout << " ms" << std::endl;
                 std::cout << (endurance.stuck ? "a note never ended   <-- WRONG" : "every note ended") << std::endl;
                 std::cout << (endurance.stuck || endurance.late > 0 ? "FAIL" : "PASS") << std::endl;
                 finish (endurance.stuck || endurance.late > 0 ? 1 : 0);

@@ -23,10 +23,12 @@
 #include "TestSupport.h"
 #include "synth/TestSynth.h"
 
+#include <engine/RenderPool.h>
 #include <plugin/PluginProcessor.h>
 
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <thread>
 #include <vector>
@@ -867,12 +869,83 @@ TEST_CASE ("real time: playing asks for no memory")
     CHECK (host.plugin.load() > 0.0f);
 }
 
+TEST_CASE ("cores: every job is done once, however the workers wake")
+{
+    RenderPool pool;
+    pool.start (3, 1.0);
+    std::array<std::atomic<int>, 16> done {};
+    juce::Random random { 3 };
+
+    for (int round = 0; round < 50000; ++round)
+    {
+        const auto count = 1 + random.nextInt (16);
+        for (auto& d : done) d.store (0, std::memory_order_relaxed);
+        pool.run (count, [] (void* context, int job) { ++(*static_cast<std::array<std::atomic<int>, 16>*> (context))[static_cast<std::size_t> (job)]; }, &done);
+        bool right = true;
+        for (int i = 0; i < 16; ++i) right = right && done[static_cast<std::size_t> (i)] == (i < count ? 1 : 0);
+        REQUIRE (right);
+        if (round % 5000 == 0) juce::Thread::sleep (5);     // long enough for them to fall asleep
+    }
+
+    pool.stop();
+    int alone = 0;
+    pool.run (5, [] (void* context, int) { ++*static_cast<int*> (context); }, &alone);
+    CHECK (alone == 5);
+}
+
+/*  Hosts prepare a plugin several times in a row. A worker that began just after the call to stop
+    slept for ever, and the host with it: found on 2026-12-26 by the test below hanging. */
+TEST_CASE ("cores: started and stopped at once, again and again")
+{
+    RenderPool pool;
+    std::atomic<int> done { 0 };
+
+    for (int i = 0; i < 3000; ++i)
+    {
+        pool.start (3, 1.0);
+        if (i % 3 == 0) pool.run (8, [] (void* context, int) { ++*static_cast<std::atomic<int>*> (context); }, &done);
+    }
+
+    pool.stop();
+    CHECK (done == 8000);
+}
+
+TEST_CASE ("cores: several give the same sound as one, to the bit")
+{
+    juce::AudioBuffer<float> one, several;
+
+    for (auto* recorded : { &one, &several })
+    {
+        Host host;
+        host.load();
+        host.plugin.forceSeveralCores (recorded == &several);
+        juce::Random random { 9 };
+        recorded->setSize (16, 0);
+
+        for (int part = 0; part < 40; ++part)
+        {
+            host.run (0.05, { on (40 + random.nextInt (40)), on (40 + random.nextInt (40)), off (40 + random.nextInt (40)), juce::MidiMessage::pitchWheel (1, random.nextInt (16384)) });
+            const auto before = recorded->getNumSamples();
+            recorded->setSize (16, before + host.recorded.getNumSamples(), true);
+            for (int channel = 0; channel < 16; ++channel) recorded->copyFrom (channel, before, host.recorded, channel, 0, host.recorded.getNumSamples());
+        }
+    }
+
+    REQUIRE (one.getNumSamples() == several.getNumSamples());
+    bool same = true;
+    for (int channel = 0; channel < 16; ++channel)
+        same = same && std::memcmp (one.getReadPointer (channel), several.getReadPointer (channel), static_cast<std::size_t> (one.getNumSamples()) * sizeof (float)) == 0;
+    CHECK (same);
+    CHECK (one.getMagnitude (0, one.getNumSamples()) > 0.1f);
+}
+
 /*  The host's two threads for real. Everything the message thread may do is done while the audio
     thread plays, and the synths themselves say whether one was touched while it ran. */
 TEST_CASE ("threads: no copy is ever touched while it plays")
 {
     Host host;
     host.load();
+    host.plugin.forceSeveralCores (true);       // more threads, more chances to be wrong
     std::atomic<bool> stop { false };
     std::atomic<int> blocks { 0 };
 

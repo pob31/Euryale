@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "RenderPool.h"
+
 #include <coordinator/NoteEngine.h>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -28,6 +30,9 @@ namespace euryale
 {
     /** How a copy's stereo output becomes its slot's one channel. */
     enum class MonoRead { sum, left, right };
+
+    /** Whether the copies may be spread over several cores: when the block needs it, or not. */
+    enum class Cores { automatic, one, always };      // always: for the tests
 
     /*  SEVERAL COPIES OF ONE SYNTH, ONE A SLOT, on the audio thread. What loads them and copies
         their state is SynthRack, on the message thread. Between the two stands the detach rule
@@ -99,7 +104,7 @@ namespace euryale
         bool isUsable (int slot) const noexcept;
 
         /** A null output is one the host has switched off. */
-        void render (const std::array<float*, capacity>& outputs, int samples, MonoRead read, juce::AudioPlayHead* playHead) noexcept;
+        void render (const std::array<float*, capacity>& outputs, int samples, MonoRead read, juce::AudioPlayHead* playHead, Cores cores) noexcept;
 
         int sourcesPerNote() const noexcept override { return 1; }
         void noteOn (int offset, NoteId note, std::span<const int> slots, int pitch, float velocity, const NoteExpression& start) noexcept override;
@@ -129,6 +134,8 @@ namespace euryale
             int pitch = 0, channel = 1;
             bool keyDown = false, pedalComesBack = false;
 
+            float cost = 0.0f;                      // the share of a block it takes, smoothed
+
             // Parameter numbers, one message a block: see `slowly`.
             std::array<std::array<std::uint8_t, 3>, 64> slow {};
             int slowHead = 0, slowCount = 0;
@@ -145,7 +152,21 @@ namespace euryale
         void tellEverything (Slot& slot) noexcept;
         void announceMpe (Slot& slot) const noexcept;
 
+        void renderSlot (int slot) noexcept;
+
         std::array<Slot, capacity> slots;
+        RenderPool pool;
+
+        // For the length of render(), for the workers.
+        struct
+        {
+            const std::array<float*, capacity>* outputs = nullptr;
+            int samples = 0;
+            MonoRead read = MonoRead::sum;
+            juce::AudioPlayHead* playHead = nullptr;
+            std::array<int, capacity> order {};
+        } part;
+
         std::atomic<bool> inside { false }, mpeSeen { false };
         std::atomic<std::uint32_t> blocks { 0 };
 

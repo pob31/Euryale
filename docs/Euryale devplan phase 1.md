@@ -128,7 +128,7 @@ spatcore is a submodule, used as Go.dot uses it: we include its headers and neve
 
 Not taken as they are:
 
-- `rt/AudioParallelFor.h`, for spreading copies over cores. It locks and waits on mutexes in the calling thread, which the PRD forbids on the audio thread. 1.1 showed we do not need several cores.
+- `rt/AudioParallelFor.h`, for spreading copies over cores. It locks and waits on mutexes in the calling thread, which the PRD forbids on the audio thread. 1.1 seemed to show that we do not need several cores; playing Equator2 for real showed that we do. `src/engine/RenderPool` is that version.
 - `rt/RtSnapshot.h`, for a similar reason: its own successor's notes say it can make the audio thread wait.
 
 The coordinator takes nothing from spatcore, because it must build with no JUCE at all. If other apps want the coordinator (Q5), spatcore is its natural home too.
@@ -202,7 +202,7 @@ It must answer:
 - A copy runs unheard after a state copy: see the detach rule.
 - A synth can load its preset in the background, so nothing is copied or saved from a master that has not settled. 1.4 needs a “settled” test: a state that has stopped changing.
 - RPNs, MPE configuration included, go out one message per block. This is the coordinator's work, in 1.3.
-- CPU is no problem: 16 copies of Surge XT with a note each take a fifth of one core on the laptop. Spreading over cores leaves the plan.
+- CPU is no problem for Surge XT: 16 copies with a note each take a fifth of one core on the laptop. *Corrected on 2026-12-26:* it is one for Equator2, once played for real. See 1.5.
 - Memory is one for Equator2: about 765 MB per copy. The interface should show it before 16 are loaded.
 - Both synths announce a preset with a “program” notice, and Surge XT reports no parameter change at all. The notice triggers the full copy, once the master has been quiet for a moment: Equator2 sends its changes in two bursts, a second apart.
 
@@ -315,6 +315,8 @@ The copies stay in step with the master, without the player noticing.
 - A synth that only says that “something else” changed does not trigger a copy, which would cut notes at each touch of a knob. The window says so instead, and offers “Sync all”.
 - The latency follows the synth's.
 - 16 copies of Surge XT load in 3.7 s, and their slowest block took 1.6 ms of the 5.3 there are.
+
+**The copies are spread over several cores when a block needs it.** The cloning spike had held one note a copy. With dense playing, overlaps and tails, 8 copies of Equator2 at 128 samples took longer than the block lasts in 9 % of the blocks, on one core with a DAW's priority. With up to three helpers none was late in a minute, the longest at 1.5 ms of 2.67. Surge XT stays on one core by itself, since it needs no more. “Cores” turns the helpers off. They take no lock on the audio thread, and the sound is the same to the bit. On macOS they should join the host's audio workgroup: not done, to be seen on the Mac.
 
 Not done: VST3 note expression, which stays optional. **[ears]** To do by hand: choose presets in Surge XT and Equator2 with a chord held, and listen for clicks and for a note that did not follow.
 

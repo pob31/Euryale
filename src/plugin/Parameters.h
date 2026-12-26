@@ -33,7 +33,7 @@ namespace euryale
                               centre = "centre", width = "width", chordWindow = "chordWindow",
                               whenBusy = "whenBusy", samePlace = "samePlace", tailMode = "tailMode", tailTime = "tailTime",
                               mpe = "mpe", resetOnStart = "resetOnStart", monoRead = "monoRead",
-                              resetController = "resetController", reseed = "reseed";
+                              resetController = "resetController", reseed = "reseed", cores = "cores";
     }
 
     juce::AudioProcessorValueTreeState::ParameterLayout createParameters();
@@ -46,6 +46,7 @@ namespace euryale
 
         Settings settings (int slotCount) const noexcept;
         MonoRead monoRead() const noexcept;
+        Cores cores() const noexcept;
 
         /** Held down or not: the layout starts over each time it goes down. */
         bool reseed() const noexcept;
@@ -53,6 +54,6 @@ namespace euryale
     private:
         using Value = const std::atomic<float>*;
         Value layout, seed, lowNote, highNote, reverse, rootNote, direction, step, noRepeat, distance, centre, width, chordWindow,
-              whenBusy, samePlace, tailMode, tailTime, mpe, resetOnStart, mono, resetController, reseedNow;
+              whenBusy, samePlace, tailMode, tailTime, mpe, resetOnStart, mono, resetController, reseedNow, coresToUse;
     };
 }

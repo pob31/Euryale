@@ -45,7 +45,7 @@ add_test(NAME plugin.fr_FR COMMAND euryale_tests --euryale-locale=${EURYALE_LOCA
 # A host without a DAW: scans a real VST3, loads it in the whole plugin, plays a chord in real
 # time from a thread of its own, and checks where the notes arrive. By hand, with any synth:
 #   euryale_play "C:/Program Files/Common Files/VST3/Equator2.vst3" --write chord.wav
-add_executable(euryale_play play/Main.cpp)
+add_executable(euryale_play play/Main.cpp play/RealTime.cpp)
 target_link_libraries(euryale_play PRIVATE euryale_under_test euryale::warnings)
 add_dependencies(euryale_play euryale_scan euryale_testsynth_VST3)
 add_custom_command(TARGET euryale_play POST_BUILD

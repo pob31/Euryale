@@ -50,6 +50,7 @@ namespace euryale
         blockSize = std::max (1, maximumBlockSize);
         fade = std::max (1, static_cast<int> (0.010 * rate));
         hold = static_cast<int> (0.200 * rate);
+        pool.start (RenderPool::sensibleWorkerCount(), 1000.0 * blockSize / rate);
 
         for (auto& slot : slots)
         {
@@ -161,63 +162,102 @@ namespace euryale
         return now == State::live || now == State::fadingIn;
     }
 
-    void HostedEngine::render (const std::array<float*, capacity>& outputs, int samples, MonoRead read, juce::AudioPlayHead* playHead) noexcept
+    void HostedEngine::render (const std::array<float*, capacity>& outputs, int samples, MonoRead read, juce::AudioPlayHead* playHead, Cores cores) noexcept
     {
+        int count = 0;
+        float cost = 0.0f;
+
         for (int index = 0; index < capacity; ++index)
         {
-            auto& slot = at (index);
-            auto* out = outputs[static_cast<std::size_t> (index)];
+            const auto& slot = at (index);
 
-            if (out != nullptr)
+            if (auto* out = outputs[static_cast<std::size_t> (index)])
                 juce::FloatVectorOperations::clear (out, samples);
 
             if (slot.now == State::detached || slot.synth == nullptr)
                 continue;
 
-            juce::AudioBuffer<float> audio (slot.audio.getArrayOfWritePointers(), slot.audio.getNumChannels(), samples);
-            audio.clear();
-            slot.synth->setPlayHead (playHead);
-            slot.synth->processBlock (audio, slot.midi);
-            slot.synth->setPlayHead (nullptr);
-
-            const auto* left = audio.getReadPointer (0);
-            const auto* right = audio.getReadPointer (slot.synth->getMainBusNumOutputChannels() > 1 ? 1 : 0);
-            const auto a = read == MonoRead::right ? 0.0f : read == MonoRead::left ? 1.0f : 0.5f;
-            const auto b = read == MonoRead::left ? 0.0f : read == MonoRead::right ? 1.0f : 0.5f;
-            const auto step = (slot.now == State::fadingOut ? -1.0f : 1.0f) / static_cast<float> (fade);
-            float heard = 0.0f;
-            int loudAt = -1;
-
-            for (int i = 0; i < samples; ++i)
-            {
-                const auto value = a * left[i] + b * right[i];
-                const auto size = std::abs (value);
-                if (size > silence) loudAt = i;
-                slot.gain = juce::jlimit (0.0f, 1.0f, slot.gain + step);
-                heard = std::max (heard, size * slot.gain);
-                if (out != nullptr) out[i] = value * slot.gain;
-            }
-
-            slot.quiet = loudAt < 0 ? std::min (slot.quiet + samples, 1 << 30) : samples - 1 - loudAt;
-
-            if (heard > slot.level.load (std::memory_order_relaxed))
-                slot.level.store (heard, std::memory_order_relaxed);
-
-            // By exchange, so as not to undo what the message thread has asked meanwhile.
-            if (slot.now == State::fadingIn && slot.gain >= 1.0f)
-            {
-                auto expected = State::fadingIn;
-                slot.state.compare_exchange_strong (expected, State::live);
-            }
-            else if (slot.now == State::fadingOut && slot.gain <= 0.0f)
-            {
-                auto expected = State::fadingOut;
-                slot.state.compare_exchange_strong (expected, State::detached);
-            }
+            // The dearest first, so that no long one is begun at the end.
+            auto place = count++;
+            for (; place > 0 && at (part.order[static_cast<std::size_t> (place - 1)]).cost < slot.cost; --place)
+                part.order[static_cast<std::size_t> (place)] = part.order[static_cast<std::size_t> (place - 1)];
+            part.order[static_cast<std::size_t> (place)] = index;
+            cost += slot.cost;
         }
+
+        part.outputs = &outputs;
+        part.samples = samples;
+        part.read = read;
+        part.playHead = playHead;
+
+        // Waking the others has its price, and light synths do not need them.
+        if (cores == Cores::always || (cores == Cores::automatic && cost > 0.2f))
+            pool.run (count, [] (void* self, int job)
+            {
+                auto& engine = *static_cast<HostedEngine*> (self);
+                engine.renderSlot (engine.part.order[static_cast<std::size_t> (job)]);
+            }, this);
+        else
+            for (int job = 0; job < count; ++job)
+                renderSlot (part.order[static_cast<std::size_t> (job)]);
 
         blocks.fetch_add (1);
         inside.store (false);
+    }
+
+    /** One copy's block, on whichever thread took it. It touches nothing but its slot. */
+    void HostedEngine::renderSlot (int index) noexcept
+    {
+        auto& slot = at (index);
+        auto* out = (*part.outputs)[static_cast<std::size_t> (index)];
+        const auto samples = part.samples;
+        const auto read = part.read;
+
+        const auto began = juce::Time::getHighResolutionTicks();
+        juce::AudioBuffer<float> audio (slot.audio.getArrayOfWritePointers(), slot.audio.getNumChannels(), samples);
+        audio.clear();
+        slot.synth->setPlayHead (part.playHead);
+        slot.synth->processBlock (audio, slot.midi);
+        slot.synth->setPlayHead (nullptr);
+
+        const auto* left = audio.getReadPointer (0);
+        const auto* right = audio.getReadPointer (slot.synth->getMainBusNumOutputChannels() > 1 ? 1 : 0);
+        const auto a = read == MonoRead::right ? 0.0f : read == MonoRead::left ? 1.0f : 0.5f;
+        const auto b = read == MonoRead::left ? 0.0f : read == MonoRead::right ? 1.0f : 0.5f;
+        const auto step = (slot.now == State::fadingOut ? -1.0f : 1.0f) / static_cast<float> (fade);
+        float heard = 0.0f;
+        int loudAt = -1;
+
+        for (int i = 0; i < samples; ++i)
+        {
+            const auto value = a * left[i] + b * right[i];
+            const auto size = std::abs (value);
+            if (size > silence) loudAt = i;
+            slot.gain = juce::jlimit (0.0f, 1.0f, slot.gain + step);
+            heard = std::max (heard, size * slot.gain);
+            if (out != nullptr) out[i] = value * slot.gain;
+        }
+
+        slot.quiet = loudAt < 0 ? std::min (slot.quiet + samples, 1 << 30) : samples - 1 - loudAt;
+
+        if (heard > slot.level.load (std::memory_order_relaxed))
+            slot.level.store (heard, std::memory_order_relaxed);
+
+        // By exchange, so as not to undo what the message thread has asked meanwhile.
+        if (slot.now == State::fadingIn && slot.gain >= 1.0f)
+        {
+            auto expected = State::fadingIn;
+            slot.state.compare_exchange_strong (expected, State::live);
+        }
+        else if (slot.now == State::fadingOut && slot.gain <= 0.0f)
+        {
+            auto expected = State::fadingOut;
+            slot.state.compare_exchange_strong (expected, State::detached);
+        }
+
+        const auto took = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - began);
+        const auto share = static_cast<float> (took * rate / samples);
+        slot.cost = share > slot.cost ? share : slot.cost + 0.05f * (share - slot.cost);
     }
 
     //==============================================================================

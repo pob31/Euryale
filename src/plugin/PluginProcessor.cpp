@@ -220,7 +220,7 @@ namespace euryale
         }
 
         coordinator->process ({ samples, playing }, { events.data(), eventCount }, engine);
-        engine.render (outputs, samples, reader.monoRead(), getPlayHead());
+        engine.render (outputs, samples, reader.monoRead(), getPlayHead(), coresForced.load() ? Cores::always : reader.cores());
         mpeSeen.store (coordinator->isMpe());
 
         // The generator's own channel is always its first: each slot is a buffer of one here.

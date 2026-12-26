@@ -84,6 +84,9 @@ namespace euryale
         /** The share of the time there is that the last blocks took, smoothed; 1 is all of it. */
         float load() const noexcept                             { return loadSeen.load(); }
 
+        /** The tests': several cores for every block, needed or not. */
+        void forceSeveralCores (bool force) noexcept            { coresForced.store (force); }
+
         /** What this session needs and this version does not know, or nothing. */
         juce::String unknownEngine() const;
 
@@ -145,6 +148,7 @@ namespace euryale
         std::array<std::atomic<int>, outputChannels> pitches;
         std::atomic<bool> mpeSeen { false };
         std::atomic<int> toneSlot { -1 };
+        std::atomic<bool> coresForced { false };
         std::atomic<float> loadSeen { 0.0f };
 
         JUCE_DECLARE_WEAK_REFERENCEABLE (PluginProcessor)
