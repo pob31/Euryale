@@ -137,6 +137,13 @@ jobs:
         run: cmake --build --preset ci-macos-debug -- -k 0   # every error in one run
       - name: Test (Debug, C and fr_FR)
         run: ctest --preset ci-macos
+
+      - name: Where the test host stopped, if it did
+        if: failure()
+        run: |
+          synth=$(find build/ci-macos/tests/synth -name "Euryale Test Synth.vst3" -maxdepth 6 | head -1)
+          lldb --batch -o run -o "thread backtrace all" -o quit -- \
+            build/ci-macos/tests/Debug/euryale_play "$synth" --exact 2>&1 | tail -120
       - name: Build the plugins (Release)
         run: cmake --build --preset ci-macos-release --target euryale_plugins
 
