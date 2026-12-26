@@ -375,6 +375,8 @@ The PRD's single screen: synth name and Edit, the row of slots with note and lev
 
 **Gate:** a tagged release that the author has used on real material. **[ears]**
 
+**First endurance run, 2026-12-26:** an hour of Equator2, 8 slots, 48 kHz / 128 samples, 13,103 notes at random on the author's laptop, by `euryale_play --minutes 60`. One block of 1,350,000 took longer than it lasts, 2.81 ms of 2.67. Half took under 0.41 ms and 99.9 % under 1.21. Memory did not grow and every note ended. Close, and by the letter not passed: to be run again in a DAW, with a sound card.
+
 ### Order
 
 1.0 comes first. 1.1 and 1.2 can then run together, and 1.3 does not depend on either, so it can start as soon as 1.0 is done. From 1.4 on, each stage needs the one before.
